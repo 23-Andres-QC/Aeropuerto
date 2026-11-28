@@ -482,9 +482,9 @@ onUnmounted(() => window.removeEventListener("keydown", cerrarConEsc));
       <div v-if="enVivo" class="lado-vivo">
         <div class="camaras-lado" aria-label="Teléfonos y cámaras del plano">
           <div v-for="r in vivo.ranuras.value" :key="r.camara" class="ranura-col">
-            <VistaTelefono v-if="r.telefono" :id="r.telefono.id" :nombre="`${r.camara} · ${r.telefono.nombre}${r.telefono.simulado ? ' (prueba)' : ''}`" :estado="r.estado" :linea="LINEA_CONTEO" compacta sin-quitar />
+            <VistaTelefono v-if="r.telefono" :id="r.telefono.id" :nombre="r.camara" :title="`${r.telefono.nombre}${r.telefono.simulado ? ' (prueba)' : ''}`" :estado="r.estado" :linea="LINEA_CONTEO" compacta sin-quitar />
             <p v-if="r.telefono" class="conteo-ranura" title="Cruces de la línea punteada en esta captura: hacia arriba de la imagen (se alejan) y hacia abajo (vuelven). Cuenta también a quien no tiene ID.">
-              <b>↑ {{ r.suben }}</b> suben · <b>↓ {{ r.regresan }}</b> regresan
+              <b>↑ {{ r.suben }}</b> · <b>↓ {{ r.regresan }}</b>
             </p>
             <article v-else class="panel ranura libre">
               <div class="panel-heading">
@@ -589,7 +589,8 @@ onUnmounted(() => window.removeEventListener("keydown", cerrarConEsc));
   gap: 8px;
   align-items: start;
 }
-/* En vivo: el plano (seguimiento y calor, lado a lado) ocupa todo el ancho y las cámaras de los teléfonos quedan debajo. */
+/* En vivo, como con una sesión grabada: el plano (seguimiento y calor, lado a lado) y, al costado, las cámaras de los teléfonos del
+   mismo tamaño que los videos grabados, de a dos por fila. */
 .ir-a {
   display: flex;
   flex-wrap: wrap;
@@ -626,9 +627,6 @@ onUnmounted(() => window.removeEventListener("keydown", cerrarConEsc));
     grid-template-columns: 1fr;
   }
 }
-.envivo-esan.vivo {
-  grid-template-columns: minmax(0, 1fr);
-}
 .barra-vivo {
   display: flex;
   flex-wrap: wrap;
@@ -646,7 +644,7 @@ onUnmounted(() => window.removeEventListener("keydown", cerrarConEsc));
 .camaras-lado {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 8px;
   align-items: start;
 }
 .conteo-ranura {

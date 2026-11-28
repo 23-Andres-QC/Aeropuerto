@@ -234,9 +234,19 @@ onUnmounted(() => {
   font-size: 12px;
   text-align: center;
 }
+/* Compacta (al costado de En vivo): del tamaño de los videos de una sesión grabada, el video de borde a borde. */
+.vista.compacta .panel-heading {
+  gap: 6px;
+  padding: 6px 8px;
+}
+.vista.compacta .pill {
+  font-size: 10px;
+  padding: 1px 6px;
+}
 .vista.compacta .lienzo {
-  margin: 6px;
+  margin: 0;
   min-height: 130px;
+  border-radius: 0 0 var(--radius-s) var(--radius-s);
 }
 .vista.compacta .espera {
   min-height: 130px;

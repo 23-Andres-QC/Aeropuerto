@@ -71,6 +71,33 @@ function detener() {
 watch(instante, (v) => v == null && pausar());
 watch(() => props.replay, pausar);
 onUnmounted(pausar);
+// El cabezal (la línea del instante) se arrastra con el mouse o el dedo; mientras se arrastra se pausa y, si se estaba
+// reproduciendo, sigue al soltarlo. Con el teclado, ← y → mueven 1 s (con Mayús, 10 s) y la barra espaciadora pausa o sigue.
+let seguia = false;
+function tomarCabezal(ev: PointerEvent) {
+  (ev.currentTarget as Element).setPointerCapture(ev.pointerId);
+  seguia = reproduciendo.value;
+  pausar();
+  instante.value = segundoEn(ev, 0.2);
+}
+function moverCabezal(ev: PointerEvent) {
+  if ((ev.currentTarget as Element).hasPointerCapture(ev.pointerId)) instante.value = segundoEn(ev, 0.2);
+}
+function soltarCabezal() {
+  if (seguia) reproducir();
+  seguia = false;
+}
+function teclaCabezal(ev: KeyboardEvent) {
+  if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+    ev.preventDefault();
+    const salto = (ev.key === "ArrowRight" ? 1 : -1) * (ev.shiftKey ? 10 : 1);
+    instante.value = Math.min(duracion.value, Math.max(0, (instante.value ?? 0) + salto));
+  } else if (ev.key === " ") {
+    ev.preventDefault();
+    if (reproduciendo.value) pausar();
+    else reproducir();
+  }
+}
 /** Las barras después del instante quedan tenues. */
 const porVenir = (i: number) => instante.value != null && i * serie.value.paso_s >= instante.value;
 
@@ -238,6 +265,7 @@ function exportar() {
     <div class="letras" aria-hidden="true">
       <span v-for="(r, i) in rangos" :key="i" :style="{ left: `${(100 * x((r.desde + r.hasta) / 2)) / ANCHO}%`, color: COLORES[i] }">{{ LETRAS[i] }}</span>
     </div>
+    <div class="lienzo">
     <svg
       ref="svg"
       class="grafico"
@@ -302,6 +330,26 @@ function exportar() {
         vector-effect="non-scaling-stroke"
       />
     </svg>
+    <div
+      v-if="instante != null"
+      class="cabezal"
+      :style="{ left: `${(100 * x(instante)) / ANCHO}%` }"
+      role="slider"
+      tabindex="0"
+      aria-label="Instante"
+      :aria-valuemin="0"
+      :aria-valuemax="Math.round(duracion)"
+      :aria-valuenow="Math.round(instante)"
+      :aria-valuetext="hora(inicio, instante)"
+      :title="hora(inicio, instante)"
+      data-prueba="cabezal"
+      @pointerdown.stop="tomarCabezal"
+      @pointermove="moverCabezal"
+      @pointerup="soltarCabezal"
+      @pointercancel="soltarCabezal"
+      @keydown="teclaCabezal"
+    ></div>
+    </div>
     <div class="guia" aria-hidden="true">
       <span v-if="activo && puntero != null" :style="{ left: `${(100 * x(puntero)) / ANCHO}%` }">{{ hora(inicio, puntero) }}</span>
     </div>
@@ -407,6 +455,40 @@ function exportar() {
 .cursor {
   stroke: var(--ink);
   stroke-width: 2;
+}
+.lienzo {
+  position: relative;
+}
+/* El alto de la línea del instante: 150 de los 172 del viewBox en 170 px. */
+.cabezal {
+  position: absolute;
+  top: 0;
+  width: 22px;
+  height: 148px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.cabezal::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 2px var(--glass);
+  transform: translateX(-50%);
+}
+.cabezal:hover::before,
+.cabezal:active::before {
+  background: var(--blue-600);
+}
+.cabezal:focus-visible {
+  outline: 2px solid var(--blue-500);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .reproduccion {
   display: inline-flex;
