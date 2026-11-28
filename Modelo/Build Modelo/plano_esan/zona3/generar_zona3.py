@@ -5,7 +5,8 @@ v hacia el sur, 29,7 px por metro), así que esos bordes coinciden con sus pared
 campus (esan-campus.svg, 789 × 585 px; ~1,7 px por metro, así que es aproximado): el borde del camino y el Aula C al noroeste, el jardín
 al norte, la abertura hacia la plaza en la esquina noreste, la fachada del edificio del este y, al sur, el puente hacia el Edificio A.
 Como el comedor, viaja como una «capa» del plano de ESAN, y sus zonas son zonas de `esan`: los accesos SBS (al norte, pasando el
-jardín) y Edificio D (la entrada al edificio por su fachada norte, hacia la esquina del este).
+jardín) y Edificio D (la entrada al edificio por su fachada norte, hacia la esquina del este: va dentro del edificio, con 1 m
+sobre el pasillo para contar a quien llega a la puerta; es del pasillo porque el comedor, en cuyo piso cae su centro, es el 2.º piso).
 
 Sin opciones escribe (no toca la base):
   web/public/planos/esan-zona-3.svg   el dibujo (el piso del pasillo)
@@ -14,6 +15,7 @@ Sin opciones escribe (no toca la base):
 Después, con ESAN levantado:
     python "Modelo/Build Modelo/plano_esan/generar_plano.py" --publicar
     python "Modelo/Build Modelo/plano_esan/zona3/generar_zona3.py" --zonas   crea las zonas que falten (después se editan en Configuración)
+    python "Modelo/Build Modelo/plano_esan/zona3/generar_zona3.py" --rehacer "Edificio D"   le devuelve a esa zona la forma de aquí
 """
 import argparse
 import json
@@ -76,19 +78,22 @@ def area_m2(poly):
 
 
 FONDO_ACCESO = 90  # px (3 m): lo que entra en el pasillo la zona de un acceso
+DENTRO_EDIFICIO = 90  # px (3 m): lo que entra en el edificio la zona de su puerta
+ANTE_PUERTA = 30  # px (1 m): lo que sale al pasillo, para contar a quien llega a la puerta y deja de verse ahí
 
 
 def zonas_px():
     """Los accesos del pasillo como zonas (px del plano del comedor). El SBS queda al norte, pasando el jardín: su zona es la franja del
     pasillo contra el borde de afuera, entre la esquina y la punta del jardín. El Edificio D se entra por su fachada norte, hacia la
-    esquina del este: ahí termina el recorrido de quienes entran; la zona pasa 1 m la pared para no perder a quien ya la cruzó."""
+    esquina del este: ahí termina el recorrido de quienes entran. La zona va dentro del edificio y sale 1 m al pasillo, donde se ve
+    a quien llega a la puerta (más afuera contaba como entrada a quien solo pasaba junto a la fachada)."""
     (u1, v1), (u2, v2) = contorno_px()[2:4]  # el borde norte, de la esquina a la punta del jardín
     borde = lambda u: round(v1 + (v2 - v1) * (u - u1) / (u2 - u1), 1)  # noqa: E731
     return [
         {"name": "SBS", "zone_type": "ENTRADA", "color": "#0d9488",
          "px": [(820, borde(820)), (1220, borde(1220)), (1220, borde(1220) + FONDO_ACCESO), (820, borde(820) + FONDO_ACCESO)]},
         {"name": "Edificio D", "zone_type": "ENTRADA", "color": "#ea580c",
-         "px": [(540, -FONDO_ACCESO), (comedor.ANCHO, -FONDO_ACCESO), (comedor.ANCHO, 30), (540, 30)]},
+         "px": [(540, -ANTE_PUERTA), (comedor.ANCHO, -ANTE_PUERTA), (comedor.ANCHO, DENTRO_EDIFICIO), (540, DENTRO_EDIFICIO)]},
     ]
 
 
@@ -104,6 +109,25 @@ def crear_zonas(web):
         cuerpo = {k: v for k, v in z.items() if k != "px"} | {"local_id": None, "points": [comedor.en_esan(p) for p in z["px"]]}
         creada = llamar(web, "POST", f"/api/v1/sites/{comedor.SITIO}/zones", cuerpo)
         print(f"  zona {creada['name']:<12} {creada['zone_type']:<8} {creada['area_m2']:5.1f} m²")
+
+
+def rehacer_zonas(web, nombres):
+    """Vuelve a darle la forma de zonas_px() a las zonas ya creadas con esos nombres (conserva su tipo, color y local)."""
+    from api_web import llamar
+
+    nuevas = {z["name"]: z for z in zonas_px()}
+    if faltan := [n for n in nombres if n not in nuevas]:
+        raise SystemExit(f"No son zonas del pasillo: {', '.join(faltan)} (son {', '.join(nuevas)}).")
+    existentes = {z["name"]: z for z in llamar(web, "GET", f"/api/v1/sites/{comedor.SITIO}/config")["zones"]}
+    for n in nombres:
+        z = existentes.get(n)
+        if z is None:
+            print(f"  no existe: {n} (se crea con --zonas)")
+            continue
+        cuerpo = {"local_id": z.get("local_id"), "name": z["name"], "zone_type": z["zone_type"], "color": z["color"],
+                  "points": [comedor.en_esan(p) for p in nuevas[n]["px"]]}
+        hecha = llamar(web, "PUT", f"/api/v1/sites/{comedor.SITIO}/zones/{z['zone_id']}", cuerpo)
+        print(f"  zona {hecha['name']:<12} {hecha['zone_type']:<8} {z['area_m2']:5.1f} → {hecha['area_m2']:5.1f} m²")
 
 
 def escribir():
@@ -132,10 +156,14 @@ def escribir():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--zonas", action="store_true", help="solo crear en ESAN las zonas del pasillo que falten (no escribe archivos)")
+    parser.add_argument("--rehacer", nargs="+", metavar="ZONA", help="devolverle a esas zonas ya creadas la forma de este script")
     parser.add_argument("--web", default="http://127.0.0.1:8080")
     args = parser.parse_args()
-    if args.zonas:
-        crear_zonas(args.web)
+    if args.zonas or args.rehacer:
+        if args.zonas:
+            crear_zonas(args.web)
+        if args.rehacer:
+            rehacer_zonas(args.web, args.rehacer)
         return
     escribir()
 

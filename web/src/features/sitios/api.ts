@@ -54,6 +54,8 @@ export type CapaPlano = {
   angulo_deg: number;
   piso_m: Punto[];
   obstaculos: Obstaculo[];
+  /** Piso en que está (sin él o 1: a nivel de la calle; el comedor, 2). */
+  nivel?: number;
 };
 
 export type Obstaculo = { nombre: string; puntos_m: Punto[] };

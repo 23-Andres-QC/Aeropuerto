@@ -37,6 +37,7 @@ FUENTE = "Plano de evacuación S-05 · Edificio D, 2.º piso (ESAN, enero 2018),
 
 ESCALA = 29.7  # px del plano por metro (ver verificar_escala)
 ANCHO, ALTO = 990, 656  # el edificio: u de 0 a 990, v de 0 a 656
+NIVEL = 2  # el comedor está en el 2.º piso: la puerta del edificio desde el pasillo no es suya (ver lugarDeZona de la web)
 MARGEN = 100  # el lienzo deja sitio a la escalera de la ruta 1, que sale por el oeste
 LIENZO = (ANCHO + 2 * MARGEN, ALTO + 2 * MARGEN)
 
@@ -276,7 +277,8 @@ def datos_de_la_capa():
     return {"nombre": NOMBRE, "fondo": {"url": URL_FONDO, "fuente": FUENTE}, "tam_px": list(LIENZO), "px_por_metro": ESCALA,
             "ancla_px": [MARGEN + ANCHO / 2, MARGEN + ALTO / 2], "ancla_m": [round(v, 2) for v in centro_en_esan()], "angulo_deg": round(giro_en_esan(), 2),
             "piso_m": [en_esan(p) for p in rect(0, 0, ANCHO, ALTO)],
-            "obstaculos": [{"nombre": n, "puntos_m": [en_esan(p) for p in pts]} for n, pts in OBSTACULOS.items()]}
+            "obstaculos": [{"nombre": n, "puntos_m": [en_esan(p) for p in pts]} for n, pts in OBSTACULOS.items()],
+            "nivel": NIVEL}
 
 
 def escribir():

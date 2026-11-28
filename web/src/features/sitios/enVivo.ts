@@ -9,7 +9,7 @@ import { json, request, socketPersistente } from "../../core/http";
 import { colorPersona } from "../../shared/format";
 import { api as apiVivo, RELEVO_VIVO, type Detecciones, type EstadoServicio, type EstadoTelefono, type Telefono, type UbicacionPlano } from "../telefonos/api";
 import { api, mapaDelSitio, type Camara, type Config, type Mapa, type Punto } from "./api";
-import { asignarCamaras, CELDA_CALOR, dentro, entradasPorIntervalo as entradasEntre, filtrarUbicacion, juzgarSalto, partirEnSaltos, resumir, zonasDelLugar, type EstadoFiltro, type EstadoSalto, type ResumenVivo } from "./analisisVivo";
+import { asignarCamaras, CELDA_CALOR, TOPE_CALOR_PERSONA_S, dentro, entradasPorIntervalo as entradasEntre, filtrarUbicacion, juzgarSalto, partirEnSaltos, resumir, zonasDelLugar, type EstadoFiltro, type EstadoSalto, type ResumenVivo } from "./analisisVivo";
 import type { PersonaPlano, RecorridoPlano } from "./components/PlanoSitio.vue";
 
 export { CELDA_CALOR };
@@ -366,6 +366,8 @@ function unirCercanas(acumulado: Map<string, Fusionable>, t: number): void {
   unidasAhora.value = unidas;
 }
 const celdas = new Map<string, { cx: number; cy: number; s: number }>();
+/** Lo que lleva sumado cada persona a cada celda del calor («id|celda»): hasta TOPE_CALOR_PERSONA_S. */
+const aporteCalor = new Map<string, number>();
 const historia = new Map<number, HistoriaViva>();
 const densidadMax = new Map<number, number>();
 const vivas = shallowRef<{ personas: PersonaPlano[]; recorridos: RecorridoPlano[]; lista: PersonaViva[] }>({ personas: [], recorridos: [], lista: [] });
@@ -682,11 +684,17 @@ function componer() {
     rastro.visto = t;
     rastros.set(clave, rastro);
 
-    if (grabando.value) {
+    // Al calor, como a las estadísticas, solo va quien tiene ID, y cada persona suma a lo más TOPE_CALOR_PERSONA_S por celda.
+    if (grabando.value && a.id != null) {
       const [ci, cj] = [Math.floor(punto[0] / CELDA_CALOR), Math.floor(punto[1] / CELDA_CALOR)];
-      const celda = celdas.get(`${ci},${cj}`) ?? { cx: ci * CELDA_CALOR, cy: cj * CELDA_CALOR, s: 0 };
-      celda.s += dt;
-      celdas.set(`${ci},${cj}`, celda);
+      const propia = `${a.id}|${ci},${cj}`;
+      const suma = Math.min(dt, TOPE_CALOR_PERSONA_S - (aporteCalor.get(propia) ?? 0));
+      if (suma > 0) {
+        aporteCalor.set(propia, (aporteCalor.get(propia) ?? 0) + suma);
+        const celda = celdas.get(`${ci},${cj}`) ?? { cx: ci * CELDA_CALOR, cy: cj * CELDA_CALOR, s: 0 };
+        celda.s += suma;
+        celdas.set(`${ci},${cj}`, celda);
+      }
     }
 
     // Solo quien tiene ID global entra a las estadísticas: una caja sin ID puede ser un falso positivo pasajero.
@@ -765,6 +773,7 @@ function componer() {
 /** Borra todo lo acumulado (calor, rastros e historia) y empieza una sesión en vivo nueva. */
 export function reiniciarVivo() {
   celdas.clear();
+  aporteCalor.clear();
   historia.clear();
   memorizadas.clear();
   densidadMax.clear();

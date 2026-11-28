@@ -3,13 +3,13 @@ import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute } from "vue-router";
 import { cantidad, colorPersona, segundos } from "../../../shared/format";
 import { api, mapaDelSitio, tramos, type Analitica, type Config, type Insights, type Punto, type Recorrido, type Replay, type Sesion } from "../api";
-import PlanoSitio, { type FlechaPlano, type RecorridoPlano } from "../components/PlanoSitio.vue";
+import PlanoSitio, { type FlechaPlano, type PersonaPlano, type RecorridoPlano } from "../components/PlanoSitio.vue";
 import { CELDA_CALOR, SESION_VIVO, capturasVersion, claveVivo, entradasPorIntervalo, fijarModoVivo, historiasDe, pedirVivo, mensajeGuardado, modoVivo, motorVivo as vivo, type ConteoCamara, type CuentaSentido } from "../enVivo";
 import ContrasteSesiones from "../components/ContrasteSesiones.vue";
 import TraficoSitio from "../components/TraficoSitio.vue";
 import LineaTiempo from "../components/LineaTiempo.vue";
-import { COLORES, LETRAS, hora, nombreRango, recortar, recortarVarios, type Rango } from "../lineaTiempo";
-import { desdeReplay, entradasPorIntervalo as entradasEntre, partirEnSaltos, resumir, zonasDelLugar, type HistoriaBasica, type ResumenVivo } from "../analisisVivo";
+import { COLORES, LETRAS, duracionDe, hora, nombreRango, recortar, recortarVarios, type Rango } from "../lineaTiempo";
+import { desdeReplay, entradasPorIntervalo as entradasEntre, partirEnSaltos, realzarCalor, resumir, topeCalor, zonasDelLugar, type HistoriaBasica, type ResumenVivo } from "../analisisVivo";
 import { useSitios } from "../useSitios";
 import { perfil } from "../../cuentas/api";
 import { cargarPermisoExportar, puedeExportar, textoPermisoExportar } from "../../cuentas/permisos";
@@ -38,17 +38,31 @@ const deVideos = computed(() => sesiones.value.filter((s) => s.kind === "VIDEO")
 /** Rangos de tiempo elegidos en la línea de tiempo: con alguno, todo el tablero (y sus reportes) muestra solo esos tramos. */
 const rangos = ref<Rango[]>([]);
 const conRangos = computed(() => !modoVivo.value && rangos.value.length > 0);
-const replayVista = computed(() => (replay.value && conRangos.value ? recortarVarios(replay.value, rangos.value) : replay.value));
+/**
+ * Reproducción (▶ de la línea de tiempo): el tablero muestra lo que pasó hasta `instante`, en segundos desde el inicio (null: la
+ * sesión entera). Con rangos, cada uno llega hasta el instante; los que aún no empiezan quedan vacíos y conservan su letra y color.
+ */
+const instante = ref<number | null>(null);
+const enReproduccion = computed(() => !modoVivo.value && instante.value != null && !!replay.value);
+const rangosVista = computed(() =>
+  enReproduccion.value ? rangos.value.map((o) => ({ desde: o.desde, hasta: Math.max(o.desde, Math.min(o.hasta, instante.value!)) })) : rangos.value,
+);
+const recortada = computed(() => conRangos.value || enReproduccion.value);
+const replayVista = computed(() => {
+  const r = replay.value;
+  if (!r || !recortada.value) return r;
+  return conRangos.value ? recortarVarios(r, rangosVista.value) : recortar(r, { desde: 0, hasta: instante.value! });
+});
 
 /**
  * Una captura en vivo guardada no pasa por la Parte III: sus métricas se calculan aquí desde su reproducción para que se vea
- * con el mismo tablero que lo grabado. Si ya se corrió la Parte III sobre ella, manda la Parte III. Con rangos elegidos, las de
- * cualquier sesión se calculan así, sobre esos tramos.
+ * con el mismo tablero que lo grabado. Si ya se corrió la Parte III sobre ella, manda la Parte III. Con rangos elegidos o al
+ * reproducir, las de cualquier sesión se calculan así, sobre esos tramos o hasta ese instante.
  */
 const analisisGuardado = computed(() => {
   const s = sesion.value;
   if (modoVivo.value || !s || !replayVista.value) return null;
-  if (!conRangos.value && (s.kind !== "LIVE" || analitica.value)) return null;
+  if (!recortada.value && (s.kind !== "LIVE" || analitica.value)) return null;
   const a = desdeReplay(replayVista.value, new Date(s.recording_start).getTime(), zonas.value);
   return { ...a, resumen: resumir(a.historias, zonas.value, a.densidad) };
 });
@@ -66,10 +80,12 @@ const analisis = computed<Analisis | null>(() => {
   const g = analisisGuardado.value;
   if (!g) return null;
   const de = (zona: number | null) => (zona == null ? g.historias : g.historias.filter((h) => h.zonas.has(zona)));
-  // Con rangos, las entradas van del inicio del primero al fin del último.
+  // Con rangos, las entradas van del inicio del primero al fin del último; al reproducir, de toda la sesión (se van llenando).
   const [desde, hasta] = conRangos.value
     ? [g.inicio + 1000 * Math.min(...rangos.value.map((o) => o.desde)), g.inicio + 1000 * Math.max(...rangos.value.map((o) => o.hasta))]
-    : [g.inicio, g.fin];
+    : enReproduccion.value
+      ? [g.inicio, g.inicio + 1000 * duracionDe(replay.value!)]
+      : [g.inicio, g.fin];
   const cuantas = conRangos.value ? 60 : 12;
   return { resumen: g.resumen, historias: de, entradas: (zona) => entradasEntre(de(zona), desde, hasta, cuantas), calor: g.calor, celda: CELDA_CALOR };
 });
@@ -227,7 +243,9 @@ const tarjetasVivo = computed<Tarjeta[]>(() => {
       valor: hs.length.toLocaleString(),
       detalle: conRangos.value
         ? `de ${sesion.value?.identities ?? "—"} en la sesión`
-        : enZona
+        : enReproduccion.value
+          ? `hasta las ${hora(inicioSesion.value, instante.value!)}`
+          : enZona
           ? `de ${res.personas} en vivo`
           : modoVivo.value
             ? "en vivo"
@@ -345,7 +363,7 @@ watch(
 );
 /** Las personas de cada rango (en la zona elegida). */
 const personasPorRango = computed(() =>
-  conRangos.value && replay.value ? rangos.value.map((o) => recortar(replay.value!, o).personas.filter(enZonaElegida)) : [],
+  conRangos.value && replay.value ? rangosVista.value.map((o) => recortar(replay.value!, o).personas.filter(enZonaElegida)) : [],
 );
 
 // Un trazo por tramo continuo: no se une a una persona a través de un hueco en el que no se la vio.
@@ -360,7 +378,7 @@ function casoMapa(sel: number | null) {
   return {
     recorridos: elegidos.flatMap(({ i, ps }) => ps.flatMap((p) => trazos(p, COLORES[i]))),
     personas: new Set(elegidos.flatMap(({ ps }) => ps.map((p) => p.numero))).size,
-    calor: sel == null ? (analisis.value?.calor ?? []) : desdeReplay(recortar(replay.value!, rangos.value[sel]), 0, zonas.value).calor,
+    calor: sel == null ? (analisis.value?.calor ?? []) : desdeReplay(recortar(replay.value!, rangosVista.value[sel]), 0, zonas.value).calor,
   };
 }
 const casoActual = computed(() => (conRangos.value && replay.value ? casoMapa(rangoMapa.value) : null));
@@ -376,6 +394,19 @@ const recorridos = computed<RecorridoPlano[]>(() => {
   return personasMapa.value.flatMap((p) => trazos(p, colorPersona(p.numero)));
 });
 
+/** Al reproducir, quién está a la vista en el instante: su último punto, si se lo vio hace menos de 1 s. */
+const personasAhora = computed<PersonaPlano[]>(() => {
+  const r = replay.value;
+  if (!enReproduccion.value || !r) return [];
+  const paso = r.paso_s || 0.2;
+  const k = instante.value! / paso;
+  return personasMapa.value.flatMap((p) => {
+    const i = p.k.length - 1;
+    if (i < 0 || k - p.k[i] > 1 / paso) return [];
+    return [{ id: p.numero, x: p.x[i], y: p.y[i], color: colorPersona(p.numero), etiqueta: `G${p.numero}`, estado: "visto" as const }];
+  });
+});
+
 const nRecorridos = computed(() =>
   modoVivo.value ? new Set(recorridos.value.map((r) => r.id)).size : casoActual.value ? casoActual.value.personas : personasMapa.value.length,
 );
@@ -384,11 +415,11 @@ const nRecorridos = computed(() =>
 const mapasPdf = ref(false);
 const casosPdf = computed(() =>
   mapasPdf.value && conRangos.value && replay.value
-    ? [null, ...rangos.value.map((_, i) => i)].map((sel) => ({
-        sel,
-        titulo: sel == null ? "Todos los rangos" : nombreRango(inicioSesion.value, rangos.value[sel], sel),
-        ...casoMapa(sel),
-      }))
+    ? [null, ...rangos.value.map((_, i) => i)].map((sel) => {
+        const caso = casoMapa(sel);
+        const calor = realzarCalor(caso.calor);
+        return { sel, titulo: sel == null ? "Todos los rangos" : nombreRango(inicioSesion.value, rangos.value[sel], sel), ...caso, calor, tope: topeCalor(calor) };
+      })
     : [],
 );
 
@@ -406,6 +437,9 @@ const celdasKDE = computed<[number, number, number][]>(() => {
   });
   return celdas;
 });
+
+/** El calor que se calcula aquí (en vivo, una captura, rangos o la reproducción) se dibuja realzado, igual que en En vivo; el de la Parte III ya viene suavizado. */
+const calorRealzado = computed(() => (casoActual.value || analisis.value ? realzarCalor(celdasKDE.value) : null));
 
 const centroZona = (id: number): Punto | null => {
   const z = zonas.value.find((o) => o.zone_id === id);
@@ -473,13 +507,17 @@ const encabezadoReporte = computed<string[][]>(() => [
   [`Insights · ${config.value?.site.name ?? slug.value}`],
   [`Sesión: ${sesion.value?.name ?? "—"}`, `Zona: ${alcance.value}`],
   ...(conRangos.value ? [[`Rangos: ${textoRangos.value}`]] : []),
+  ...(enReproduccion.value ? [[`Hasta: ${hora(inicioSesion.value, instante.value!)}`]] : []),
 ]);
 
 // --- Línea de tiempo: rangos elegidos de la sesión; sin rangos, el tablero y sus reportes quedan como siempre -----------
 const tablasLinea = ref<TablaReporte[]>([]);
 const inicioSesion = computed(() => (sesion.value ? new Date(sesion.value.recording_start).getTime() : 0));
 const conLinea = computed(() => !modoVivo.value && !vistaSinCapturas.value && !!replay.value && !!sesion.value);
-watch(sesionId, () => (rangos.value = []));
+watch(sesionId, () => {
+  rangos.value = [];
+  instante.value = null;
+});
 
 /** Lo que muestra el tablero, en tablas: el CSV y el PDF salen de aquí. */
 const tablasReporte = computed<TablaReporte[]>(() => [
@@ -755,6 +793,7 @@ onMounted(async () => {
     <h1>{{ config?.site.name ?? slug }} · Comportamiento de personas</h1>
     <p>Sesión: {{ sesion?.name ?? "—" }} · Zona: {{ alcance }}</p>
     <p v-if="conRangos">Rangos: {{ textoRangos }}</p>
+    <p v-if="enReproduccion">Hasta: {{ hora(inicioSesion, instante ?? 0) }}</p>
     <p>Generado {{ generado }}</p>
   </div>
   <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -777,6 +816,7 @@ onMounted(async () => {
     <LineaTiempo
       v-if="conLinea && replay"
       v-model:rangos="rangos"
+      v-model:instante="instante"
       :class="{ 'sin-rangos': !rangos.length }"
       :replay="replay"
       :zonas="zonas"
@@ -805,6 +845,7 @@ onMounted(async () => {
           :mapa="mapa"
           :zonas="zonas"
           :calor="c.calor"
+          :calor-max="c.tope"
           :celda-calor="CELDA_CALOR"
           :flechas="c.sel == null ? flechas : []"
           :zona-activa="zonaId"
@@ -844,6 +885,7 @@ onMounted(async () => {
           :mapa="mapa"
           :zonas="zonas"
           :recorridos="recorridos"
+          :personas="personasAhora"
           :zona-activa="zonaId"
           :mostrar-camaras="false"
           :solo="lugarMapas"
@@ -884,7 +926,8 @@ onMounted(async () => {
           class="plano-tablero"
           :mapa="mapa"
           :zonas="zonas"
-          :calor="celdasKDE"
+          :calor="calorRealzado ?? celdasKDE"
+          :calor-max="calorRealzado ? topeCalor(calorRealzado) : undefined"
           :celda-calor="analisis ? analisis.celda : (p3?.kde.celda_m ?? datos?.calor.celda_m)"
           :flechas="flechas"
           :zona-activa="zonaId"

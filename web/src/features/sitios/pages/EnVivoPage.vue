@@ -5,6 +5,7 @@ import { api, mapaDelSitio, tramos, type Config, type Replay, type Sesion } from
 import VistaTelefono from "../../telefonos/components/VistaTelefono.vue";
 import PlanoSitio, { type PersonaPlano, type RecorridoPlano } from "../components/PlanoSitio.vue";
 import { camarasVivo, CELDA_CALOR, LINEA_CONTEO, SESION_VIVO, ajusteMapa, capturaDePrueba, capturasVersion, fijarUnion, unidasAhora, unirPorPosicion, grabando, iniciarGrabacion, terminarGrabacion, moverMapa, reponerAjusteMapa, fijarModoVivo, guardando, mensajeGuardado, modoVivo, motorVivo as vivo, reiniciarCaptura, zonaVivo, zonaElegida, claveVivo, zonasDelPlano, pedirVivo } from "../enVivo";
+import { realzarCalor, topeCalor, TOPE_CALOR_PERSONA_S } from "../analisisVivo";
 import type { VistaGuardada } from "../vistaPlano";
 import { useRoute } from "vue-router";
 import { useSitios } from "../useSitios";
@@ -94,61 +95,31 @@ async function terminarYRefrescar() {
   if (await terminarGrabacion()) sesiones.value = await api.sesiones(slug.value);
 }
 // Mapa de calor al lado del seguimiento, en vivo y en una sesión grabada: en vivo es lo acumulado de la captura; grabada, lo acumulado hasta
-// el instante de la reproducción (cuántos puntos dejó cada persona en cada celda).
-/**
- * Hace legible el calor: cada celda reparte su valor a las vecinas (una persona ocupa más que un punto, no un cuadrito suelto) y se
- * comprime con raíz cuadrada, así un lugar muy concurrido no apaga a los demás. Solo cambia el dibujo; los datos no se tocan.
- */
-const RADIO_CALOR = 2;
-const CAP_CELDA = 40;
-function realzarCalor(celdas: [number, number, number][]): [number, number, number][] {
-  const peso = (d: number) => Math.exp(-(d * d) / (2 * 0.8 * 0.8));
-  const salida = new Map<string, [number, number, number]>();
-  for (const [x, y, n] of celdas) {
-    const [ci, cj] = [Math.round(x / CELDA_CALOR), Math.round(y / CELDA_CALOR)];
-    for (let a = -RADIO_CALOR; a <= RADIO_CALOR; a++) {
-      for (let b = -RADIO_CALOR; b <= RADIO_CALOR; b++) {
-        const w = peso(Math.hypot(a, b));
-        const clave = `${ci + a},${cj + b}`;
-        const celda = salida.get(clave) ?? [(ci + a) * CELDA_CALOR, (cj + b) * CELDA_CALOR, 0];
-        celda[2] += n * w;
-        salida.set(clave, celda);
-      }
-    }
-  }
-  // Compresión suave (potencia 0,7, no raíz) y sin los halos tenues: lo que queda por debajo del 8 % del pico no se dibuja.
-  const comprimidas = [...salida.values()].map(([x, y, n]) => [x, y, n ** 0.7] as [number, number, number]);
-  const pico = comprimidas.reduce((m, c) => Math.max(m, c[2]), 0);
-  return comprimidas.filter((c) => c[2] >= pico * 0.08);
-}
+// el instante de la reproducción (el tiempo de cada persona en cada celda, hasta TOPE_CALOR_PERSONA_S: cuánta gente pasó por ahí y no
+// solo cuánto rato se quedó una sola). Se dibuja realzado, igual que en Comportamiento de personas.
 const calorBase = computed<[number, number, number][]>(() => {
   if (enVivo.value) return vivo.calor.value;
   if (!verGrabacion.value || !replay.value) return [];
+  const paso = replay.value.paso_s || 0.2;
   const celdas = new Map<string, [number, number, number]>();
   for (const p of replay.value.personas) {
     const ultimo = ultimoPunto(p, t.value);
-    // Una persona quieta no debe dominar la escala: cada una aporta como máximo CAP_CELDA puntos (unos 8 s) por celda, así el calor refleja
-    // cuánta gente pasó por ahí y no solo cuánto rato se quedó una sola.
-    const propios = new Map<string, number>();
+    const propias = new Map<string, number>();
     for (let i = 0; i <= ultimo; i++) {
       const [ci, cj] = [Math.floor(p.x[i] / CELDA_CALOR), Math.floor(p.y[i] / CELDA_CALOR)];
       const clave = `${ci},${cj}`;
-      const usados = propios.get(clave) ?? 0;
-      if (usados >= CAP_CELDA) continue;
-      propios.set(clave, usados + 1);
+      const usado = propias.get(clave) ?? 0;
+      if (usado >= TOPE_CALOR_PERSONA_S) continue;
+      propias.set(clave, usado + paso);
       const celda = celdas.get(clave) ?? [ci * CELDA_CALOR, cj * CELDA_CALOR, 0];
-      celda[2] += 1;
+      celda[2] += paso;
       celdas.set(clave, celda);
     }
   }
   return [...celdas.values()];
 });
 const calorPlano = computed(() => realzarCalor(calorBase.value));
-const calorTope = computed(() => {
-  const maximo = calorPlano.value.reduce((m, c) => Math.max(m, c[2]), 0);
-  // El rojo máximo se alcanza casi en el pico (no antes): con tanta gente que se ve en todo el patio, solo lo más concurrido se pone rojo.
-  return Math.max(1, maximo * 0.85);
-});
+const calorTope = computed(() => topeCalor(calorPlano.value));
 // Los videos de una sesión grabada: los del Build del patio (`camXX_procesado.mp4`) o, en la zona del comedor, los que declara su resumen.
 const archivosVideo = computed<Record<string, string>>(() => {
   const propios = sesion.value?.summary?.videos;

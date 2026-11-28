@@ -13,14 +13,15 @@ Con --zonas crea los locales y zonas de `zonas_iniciales.json` por la misma API 
 web, solo si el sitio aún no tiene zonas: después se editan en Configuración y este script
 no las vuelve a tocar.
 
+Con --capas publica solo las capas (las otras zonas grabadas, `zona*/capa.json`) sobre el plano que ya tiene el
+sitio, sin OpenCV: corre también en el servidor.
+
     python "Modelo/Build Modelo/plano_esan/generar_plano.py" --publicar --zonas
+    python3 "Modelo/Build Modelo/plano_esan/generar_plano.py" --capas --web http://127.0.0.1:8081
 """
 import argparse
 import json
 from pathlib import Path
-
-import cv2
-import numpy as np
 
 from api_web import llamar
 
@@ -37,6 +38,9 @@ ESTILOS = {
 
 
 def a_metros(punto, H):
+    import cv2
+    import numpy as np
+
     if "m" in punto:
         return [float(punto["m"][0]), float(punto["m"][1])]
     u, v = punto["px"]
@@ -64,13 +68,35 @@ def crear_zonas(web, sitio):
         print(f"  zona {creada['name']:<26} {creada['zone_type']:<9} {creada['area_m2']:6.1f} m²")
 
 
+def capas_del_repo():
+    """Las otras zonas grabadas viajan como capas del mismo plano: zona2/generar_zona2.py (el comedor, en el 2.º piso del
+    Edificio D) y zona3/generar_zona3.py (el pasillo exterior del Edificio D) escriben su capa.json."""
+    return [json.loads(c.read_text(encoding="utf-8")) for c in sorted(AQUI.glob("zona*/capa.json"))]
+
+
+def publicar_capas(web, sitio):
+    """Solo las capas, sobre el plano que ya tiene el sitio (el fondo, el piso, los obstáculos y el campus quedan como están)."""
+    plano = llamar(web, "GET", f"/api/v1/sites/{sitio}/config").get("plano")
+    if not plano or not plano.get("piso_m"):
+        raise SystemExit(f"El sitio {sitio} aún no tiene plano: primero --publicar.")
+    plano["capas"] = capas_del_repo()
+    llamar(web, "PUT", f"/api/v1/sites/{sitio}/plano", plano)
+    print(f"Capas guardadas en el sitio {sitio}: " + ", ".join(f"{c['nombre']} (nivel {c.get('nivel') or 1})" for c in plano["capas"]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--publicar", action="store_true", help="guardar fondo y contorno del piso en el sitio")
+    parser.add_argument("--capas", action="store_true", help="solo publicar las capas sobre el plano del sitio (sin OpenCV)")
     parser.add_argument("--zonas", action="store_true", help="crear las zonas iniciales si el sitio no tiene ninguna")
     parser.add_argument("--web", default="http://127.0.0.1:8080")
     parser.add_argument("--sitio", default="esan")
     args = parser.parse_args()
+    if args.capas:
+        publicar_capas(args.web, args.sitio)
+        return
+
+    import numpy as np
 
     mapa = json.loads((AQUI.parent / "Modelo" / "mapa_piso.json").read_text(encoding="utf-8"))
     H = {c: np.array(v, float) for c, v in mapa["homografias"].items()}
@@ -125,9 +151,7 @@ def main():
         campus = {k: v for k, v in json.loads((AQUI / "campus.json").read_text(encoding="utf-8")).items() if k != "descripcion"}
         cuerpo = {"fondo": {"url": URL_FONDO, "fuente": "Levantamiento desde cam01 y cam03 (homografías del Build)"},
                   "piso_m": piso, "obstaculos": obstaculos, "campus": campus}
-        # Las otras zonas grabadas viajan como capas del mismo plano: zona2/generar_zona2.py (el comedor del Edificio D) y
-        # zona3/generar_zona3.py (el pasillo exterior del Edificio D) escriben su capa.json.
-        capas = [json.loads(c.read_text(encoding="utf-8")) for c in sorted(AQUI.glob("zona*/capa.json"))]
+        capas = capas_del_repo()
         if capas:
             cuerpo["capas"] = capas
         llamar(args.web, "PUT", f"/api/v1/sites/{args.sitio}/plano", cuerpo)

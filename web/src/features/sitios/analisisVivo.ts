@@ -30,6 +30,12 @@ export const horaReloj = (ms: number) => RELOJ.format(new Date(ms));
 
 /** Lado de cada celda del calor, en metros. */
 export const CELDA_CALOR = 0.5;
+/**
+ * Lo más que suma una persona a una celda del calor, en segundos: el calor dice por dónde pasó y dónde se detuvo la gente, y
+ * alguien quieto toda la captura (o una caja que no se mueve) no apaga a todos los demás. Una sola persona quieta 25 s en una
+ * celda dejaba al 98 % del calor de una captura del pasillo por debajo de un décimo del rojo.
+ */
+export const TOPE_CALOR_PERSONA_S = 8;
 /** Ancho de cada intervalo de «Entradas por intervalo», en segundos. */
 export const PASO_ENTRADAS_S = 10;
 
@@ -48,11 +54,50 @@ export function lugarDePunto(punto: Punto, capas: CapaPlano[] | null | undefined
   return (capas ?? []).find((c) => c.piso_m.length > 2 && dentro(punto, c.piso_m))?.nombre ?? "sitio";
 }
 
-/** A qué zona grabada pertenece una zona: la de su centro. */
+/** Desde esta parte de una zona en un lugar a nivel de la calle, la zona de un piso alto es una puerta de ese lugar. */
+export const PARTE_PUERTA = 0.1;
+const nivelDe = (lugar: string, capas: CapaPlano[]) => capas.find((c) => c.nombre === lugar)?.nivel || 1;
+
+/** Qué parte de la zona (de 0 a 1) cae en cada lugar, por una grilla de 16 × 16 puntos sobre ella. */
+function partesPorLugar(puntos: Punto[], capas: CapaPlano[]): Map<string, number> {
+  const N = 16;
+  const [xs, ys] = [puntos.map((p) => p[0]), puntos.map((p) => p[1])];
+  const [x0, y0, ancho, alto] = [Math.min(...xs), Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)];
+  const cuenta = new Map<string, number>();
+  let total = 0;
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) {
+      const q: Punto = [x0 + ((i + 0.5) * ancho) / N, y0 + ((j + 0.5) * alto) / N];
+      if (!dentro(q, puntos)) continue;
+      total++;
+      const lugar = lugarDePunto(q, capas);
+      cuenta.set(lugar, (cuenta.get(lugar) ?? 0) + 1);
+    }
+  }
+  return new Map([...cuenta].map(([lugar, n]) => [lugar, n / Math.max(1, total)]));
+}
+
+const lugaresGuardados = new WeakMap<object, { capas: CapaPlano[] | null | undefined; puntos: Punto[]; lugar: string }>();
+
+/**
+ * A qué zona grabada pertenece una zona: la de su centro. Pero la zona de un piso alto (una capa con `nivel` 2 o más) que sale a
+ * un lugar a nivel de la calle es una puerta de ese lugar: la entrada al Edificio D va dentro del edificio, sobre el comedor del
+ * 2.º piso, y es del pasillo que lo rodea.
+ */
 export function lugarDeZona(z: { points: Punto[] }, capas: CapaPlano[] | null | undefined): string {
   const n = z.points.length;
   if (!n) return "sitio";
-  return lugarDePunto([z.points.reduce((a, p) => a + p[0], 0) / n, z.points.reduce((a, p) => a + p[1], 0) / n], capas);
+  const guardado = lugaresGuardados.get(z);
+  if (guardado && guardado.capas === capas && guardado.puntos === z.points) return guardado.lugar;
+  let lugar = lugarDePunto([z.points.reduce((a, p) => a + p[0], 0) / n, z.points.reduce((a, p) => a + p[1], 0) / n], capas);
+  if (capas?.length && nivelDe(lugar, capas) > 1) {
+    let parte = PARTE_PUERTA;
+    for (const [otro, f] of partesPorLugar(z.points, capas)) {
+      if (nivelDe(otro, capas) <= 1 && f >= parte) [lugar, parte] = [otro, f];
+    }
+  }
+  lugaresGuardados.set(z, { capas, puntos: z.points, lugar });
+  return lugar;
 }
 
 /**
@@ -353,6 +398,7 @@ export function desdeReplay(replay: Replay, inicio: number, zonas: Zona[]): Anal
   for (const p of replay.personas) {
     const tiempos = new Map<number, number>();
     const secuencia: number[] = [];
+    const propias = new Map<string, number>();
     p.k.forEach((k, i) => {
       const punto: Punto = [p.x[i], p.y[i]];
       const contenidas = zonasDelPunto(punto, zonas);
@@ -366,9 +412,13 @@ export function desdeReplay(replay: Replay, inicio: number, zonas: Zona[]): Anal
       const zona = contenidas[0]?.zone_id;
       if (zona != null && zona !== secuencia[secuencia.length - 1]) secuencia.push(zona);
       const [ci, cj] = [Math.floor(punto[0] / CELDA_CALOR), Math.floor(punto[1] / CELDA_CALOR)];
-      const celda = celdas.get(`${ci},${cj}`) ?? [ci * CELDA_CALOR, cj * CELDA_CALOR, 0];
-      celda[2] += paso;
-      celdas.set(`${ci},${cj}`, celda);
+      const clave = `${ci},${cj}`;
+      const suma = Math.min(paso, TOPE_CALOR_PERSONA_S - (propias.get(clave) ?? 0));
+      if (suma <= 0) return;
+      propias.set(clave, (propias.get(clave) ?? 0) + suma);
+      const celda = celdas.get(clave) ?? [ci * CELDA_CALOR, cj * CELDA_CALOR, 0];
+      celda[2] += suma;
+      celdas.set(clave, celda);
     });
     historias.push({
       id: p.numero,
@@ -388,3 +438,41 @@ export function desdeReplay(replay: Replay, inicio: number, zonas: Zona[]): Anal
   }
   return { historias, densidad, calor: [...celdas.values()], inicio, fin: inicio + replay.duracion_s * 1000 };
 }
+
+// --- Calor para dibujar --------------------------------------------------------------------------------------------------
+const RADIO_CALOR = 2;
+/**
+ * Hace legible el calor: cada celda reparte su valor a las vecinas (una persona ocupa más que un punto, no un cuadrito suelto),
+ * se comprime con potencia 0,7 y no se dibujan los halos tenues (lo que queda por debajo del 8 % del pico). Solo cambia el
+ * dibujo; los datos no se tocan. Lo usan En vivo y Comportamiento de personas.
+ */
+export function realzarCalor(celdas: [number, number, number][], lado = CELDA_CALOR): [number, number, number][] {
+  const peso = (d: number) => Math.exp(-(d * d) / (2 * 0.8 * 0.8));
+  const salida = new Map<string, [number, number, number]>();
+  for (const [x, y, n] of celdas) {
+    const [ci, cj] = [Math.round(x / lado), Math.round(y / lado)];
+    for (let a = -RADIO_CALOR; a <= RADIO_CALOR; a++) {
+      for (let b = -RADIO_CALOR; b <= RADIO_CALOR; b++) {
+        const clave = `${ci + a},${cj + b}`;
+        const celda = salida.get(clave) ?? [(ci + a) * lado, (cj + b) * lado, 0];
+        celda[2] += n * peso(Math.hypot(a, b));
+        salida.set(clave, celda);
+      }
+    }
+  }
+  const comprimidas = [...salida.values()].map(([x, y, n]) => [x, y, n ** 0.7] as [number, number, number]);
+  const pico = comprimidas.reduce((m, c) => Math.max(m, c[2]), 0);
+  return comprimidas.filter((c) => c[2] >= pico * 0.08);
+}
+
+/**
+ * El valor del rojo más intenso de un calor realzado: el percentil 98 de sus celdas (como en Tráfico por franja), así solo lo más
+ * concurrido se pone rojo y un lugar solo no apaga a los demás. Con el 85 % del pico, el calor de una captura del pasillo quedaba
+ * a la mitad de su celda típica (20 % de intensidad, frente a 29-38 %).
+ */
+export function topeCalor(celdas: [number, number, number][]): number {
+  if (!celdas.length) return 1;
+  const v = celdas.map((c) => c[2]).sort((a, b) => a - b);
+  return Math.max(1e-6, v[Math.min(v.length - 1, Math.floor(0.98 * v.length))]);
+}
+

@@ -170,11 +170,14 @@ func TestSitePlanLayers(t *testing.T) {
 		return PlanLayer{Name: " Zona 2 ", Background: &PlanBackground{URL: "/planos/zona-2.svg"}, Size: [2]int{1190, 856}, PxPerMeter: 29.7,
 			Anchor: [2]float64{595, 428}, AnchorM: [2]float64{-59.4, 16.6}, AngleDeg: -8.3,
 			Floor:     [][2]float64{{-70, 8}, {-48, 8}, {-48, 24}, {-70, 24}},
-			Obstacles: []PlanObstacle{{Name: "Columna", Points: [][2]float64{{-60, 10}, {-59, 10}, {-59, 11}}}}}
+			Obstacles: []PlanObstacle{{Name: "Columna", Points: [][2]float64{{-60, 10}, {-59, 10}, {-59, 11}}}}, Level: 2}
 	}
 	ok := SitePlan{Floor: [][2]float64{{0, 0}, {5, 0}, {5, 4}}, Layers: []PlanLayer{capa()}}
-	if err := ok.Normalize(); err != nil || ok.Layers[0].Name != "Zona 2" {
+	if err := ok.Normalize(); err != nil || ok.Layers[0].Name != "Zona 2" || ok.Layers[0].Level != 2 {
 		t.Fatalf("una capa válida debe aceptarse y limpiarse: %v %+v", err, ok.Layers)
+	}
+	if raw, _ := json.Marshal(ok.Layers[0]); !strings.Contains(string(raw), `"nivel":2`) {
+		t.Errorf("el nivel de la capa debe guardarse: %s", raw)
 	}
 	for nombre, cambiar := range map[string]func(*PlanLayer){
 		"sin nombre":      func(l *PlanLayer) { l.Name = " " },
@@ -186,6 +189,7 @@ func TestSitePlanLayers(t *testing.T) {
 		"ancla fuera":     func(l *PlanLayer) { l.AnchorM = [2]float64{5000, 0} },
 		"contorno chico":  func(l *PlanLayer) { l.Floor = l.Floor[:2] },
 		"obstáculo fuera": func(l *PlanLayer) { l.Obstacles[0].Points[0] = [2]float64{9999, 0} },
+		"nivel negativo":  func(l *PlanLayer) { l.Level = -1 },
 	} {
 		l := capa()
 		cambiar(&l)

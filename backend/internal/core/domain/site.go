@@ -96,6 +96,10 @@ type PlanLayer struct {
 	AngleDeg   float64         `json:"angulo_deg"`
 	Floor      [][2]float64    `json:"piso_m"`
 	Obstacles  []PlanObstacle  `json:"obstaculos"`
+	// Level is the floor the area is on (0 or 1: street level; 2: second floor…). A zone centred on an upper floor that reaches
+	// a street-level area is a door of that area: the comedor is on the 2nd floor of building D, so the door to the building
+	// from the corridor around it belongs to the corridor.
+	Level int `json:"nivel,omitempty"`
 }
 
 func (l *PlanLayer) normalize() error {
@@ -118,6 +122,9 @@ func (l *PlanLayer) normalize() error {
 	}
 	if math.Abs(l.AngleDeg) > 360 || !insidePlan([][2]float64{l.AnchorM}) || len(l.Floor) < 3 || len(l.Floor) > 500 || !insidePlan(l.Floor) {
 		return Invalid("ubicación o contorno de la capa inválidos (3 a 500 vértices dentro del plano)")
+	}
+	if l.Level < 0 || l.Level > 200 {
+		return Invalid("el nivel de la capa va de 0 a 200")
 	}
 	if len(l.Obstacles) > 200 {
 		return Invalid("hasta 200 obstáculos por capa")

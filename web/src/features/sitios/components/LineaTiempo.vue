@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import type { Replay, Zona } from "../api";
 import {
   COLORES, LETRAS, MAX_RANGOS, deHora, duracionDe, filasSerie, hora, indicadores, nombreRango, pasoSerie, serieTiempo, tablaRangos,
@@ -10,10 +10,13 @@ import { puedeExportar, textoPermisoExportar } from "../../cuentas/permisos";
 
 // Línea de tiempo de la sesión: se arrastra sobre el gráfico para marcar hasta MAX_RANGOS rangos, y la tabla compara sus
 // indicadores con los de la sesión completa (y el cambio de cada uno frente al rango A). Las tablas van también al CSV y al PDF
-// del tablero (evento «tablas»).
+// del tablero (evento «tablas»). ▶ reproduce la sesión: `instante` avanza y el tablero muestra lo que pasó hasta ahí; un clic en
+// el gráfico salta a ese momento.
 const props = defineProps<{ replay: Replay; zonas: Zona[]; zonaId: number | null; inicio: number; encabezado: string[][]; archivo: string }>();
 const emit = defineEmits<{ tablas: [TablaReporte[]] }>();
 const rangos = defineModel<Rango[]>("rangos", { required: true });
+/** Hasta dónde se ve la sesión, en segundos desde su inicio (null: entera). */
+const instante = defineModel<number | null>("instante", { default: null });
 
 const ANCHO = 1000;
 const ALTO = 150;
@@ -33,6 +36,43 @@ function rangoDeBarra(i: number) {
   const t = (i + 0.5) * serie.value.paso_s;
   return rangos.value.findIndex((r) => t >= r.desde && t < r.hasta);
 }
+
+// --- Reproducción ---------------------------------------------------------------------------------
+const VELOCIDADES = [1, 4, 16, 60];
+const velocidad = ref(4);
+const reproduciendo = ref(false);
+/** El tablero se recalcula a cada paso: cuatro veces por segundo se ve fluido y no lo atasca. */
+const TIC_MS = 250;
+let reloj: number | undefined;
+let antes = 0;
+function tic() {
+  const ahora = performance.now();
+  const s = Math.min(duracion.value, (instante.value ?? 0) + ((ahora - antes) / 1000) * velocidad.value);
+  antes = ahora;
+  instante.value = s;
+  if (s >= duracion.value) pausar();
+}
+function reproducir() {
+  if (instante.value == null || instante.value >= duracion.value) instante.value = 0;
+  antes = performance.now();
+  reproduciendo.value = true;
+  window.clearInterval(reloj);
+  reloj = window.setInterval(tic, TIC_MS);
+}
+function pausar() {
+  reproduciendo.value = false;
+  window.clearInterval(reloj);
+  reloj = undefined;
+}
+function detener() {
+  pausar();
+  instante.value = null;
+}
+watch(instante, (v) => v == null && pausar());
+watch(() => props.replay, pausar);
+onUnmounted(pausar);
+/** Las barras después del instante quedan tenues. */
+const porVenir = (i: number) => instante.value != null && i * serie.value.paso_s >= instante.value;
 
 const marcas = computed(() => {
   const n = 6;
@@ -71,6 +111,7 @@ function soltar(ev: PointerEvent) {
   presion = null;
   if (b && b.hasta - b.desde >= serie.value.paso_s && !lleno.value) rangos.value = [...rangos.value, b];
   else if (clic && activo.value) fijar(segundoEn(ev, 1));
+  else if (clic && instante.value != null) instante.value = segundoEn(ev, 1);
 }
 
 /** El instante del clic va al campo elegido. En el rango nuevo, después del inicio sigue el fin, y con los dos se agrega. */
@@ -157,6 +198,24 @@ function exportar() {
     <div class="panel-heading">
       <h2>Línea de tiempo</h2>
       <span class="heading-meta">
+        <span class="reproduccion" role="group" aria-label="Reproducción">
+          <button
+            type="button"
+            class="play"
+            :class="{ activa: reproduciendo }"
+            :aria-label="reproduciendo ? 'Pausar' : 'Reproducir'"
+            :title="reproduciendo ? 'Pausar' : 'Reproducir'"
+            data-prueba="reproducir"
+            @click="reproduciendo ? pausar() : reproducir()"
+          >
+            {{ reproduciendo ? "❚❚" : "▶" }}
+          </button>
+          <select v-model.number="velocidad" aria-label="Velocidad" data-prueba="velocidad">
+            <option v-for="v in VELOCIDADES" :key="v" :value="v">{{ v }}×</option>
+          </select>
+          <b v-if="instante != null" class="reloj" data-prueba="instante">{{ hora(inicio, instante) }}</b>
+          <button v-if="instante != null" type="button" aria-label="Sesión entera" title="Sesión entera" data-prueba="detener" @click="detener">■</button>
+        </span>
         <span class="segmentado" role="group" aria-label="Serie">
           <button type="button" :class="{ activa: ver === 'personas' }" :aria-pressed="ver === 'personas'" @click="ver = 'personas'">Personas a la vez</button>
           <button type="button" :class="{ activa: ver === 'entradas' }" :aria-pressed="ver === 'entradas'" @click="ver = 'entradas'">Entradas</button>
@@ -212,7 +271,7 @@ function exportar() {
         :width="Math.max(0.5, anchoBarra - Math.min(2, anchoBarra * 0.3))"
         :height="(ALTO - 18) * (v / maximo)"
         :fill="rangoDeBarra(i) >= 0 ? COLORES[rangoDeBarra(i)] : 'var(--blue-500)'"
-        :fill-opacity="rangoDeBarra(i) >= 0 ? 1 : 0.45"
+        :fill-opacity="porVenir(i) ? 0.12 : rangoDeBarra(i) >= 0 ? 1 : 0.45"
       >
         <title>{{ hora(inicio, i * serie.paso_s) }} · {{ v }}</title>
       </rect>
@@ -230,6 +289,7 @@ function exportar() {
         fill-opacity=".25"
       />
       <line x1="0" :x2="ANCHO" :y1="ALTO" :y2="ALTO" class="eje" vector-effect="non-scaling-stroke" />
+      <line v-if="instante != null" :x1="x(instante)" :x2="x(instante)" y1="0" :y2="ALTO" class="cursor" vector-effect="non-scaling-stroke" />
       <line
         v-if="activo && puntero != null"
         :x1="x(puntero)"
@@ -343,6 +403,35 @@ function exportar() {
 .eje {
   stroke: var(--line-control);
   stroke-width: 1;
+}
+.cursor {
+  stroke: var(--ink);
+  stroke-width: 2;
+}
+.reproduccion {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.reproduccion button {
+  min-width: 30px;
+  padding: 3px 8px;
+  line-height: 1;
+}
+.reproduccion .play {
+  color: #fff;
+  background: var(--blue-600);
+  border-color: var(--blue-600);
+}
+.reproduccion select {
+  padding: 3px 4px;
+  font-size: 12px;
+}
+.reloj {
+  min-width: 62px;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 .marcas,
 .letras {
