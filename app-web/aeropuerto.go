@@ -15,20 +15,36 @@ import (
 // Aeropuerto es la lista de Teléfonos de backend-vivo (el backend de las cámaras en vivo): la que lee el modelo
 // (Modelo/Test Modelo/camara_telefono.py) para saber qué cámaras procesar.
 type Aeropuerto interface {
-	// Registrar agrega una cámara y devuelve su id en la plataforma (tel-…).
-	Registrar(ctx context.Context, nombre, url string) (string, error)
+	// Registrar agrega una cámara y devuelve su id en la plataforma (tel-…). Con camara > 0 es la que eligió el teléfono
+	// (6 = cam06); si otro ya la tiene, el error es un errOcupada.
+	Registrar(ctx context.Context, nombre, url string, camara int) (string, error)
 	// Quitar la saca de la lista; que ya no esté no es un error.
 	Quitar(ctx context.Context, id string) error
 	// Telefonos es la lista actual, con las cámaras agregadas por otra vía.
 	Telefonos(ctx context.Context) ([]Telefono, error)
+	// EnVivo es el en vivo que prendió la web: la zona y sus cámaras.
+	EnVivo(ctx context.Context) (EnVivo, error)
 }
 
 // Telefono es una cámara de la lista de Teléfonos.
 type Telefono struct {
-	ID     string `json:"id"`
-	Nombre string `json:"nombre"`
-	Camara int    `json:"camara,omitempty"` // 1, 2, … por orden de ingreso (lo asigna backend-vivo)
+	ID      string `json:"id"`
+	Nombre  string `json:"nombre"`
+	Camara  int    `json:"camara,omitempty"`  // 1, 2, … por orden de ingreso (lo asigna backend-vivo), o la que eligió
+	Elegida bool   `json:"elegida,omitempty"` // el teléfono eligió su cámara (Camara 6 = cam06)
 }
+
+// EnVivo es el en vivo de la web (GET /api/v1/envivo de backend-vivo).
+type EnVivo struct {
+	Activo  bool     `json:"activo"`
+	Zona    string   `json:"zona,omitempty"`
+	Camaras []string `json:"camaras,omitempty"`
+}
+
+// errOcupada: la cámara que eligió el teléfono ya la tiene otro.
+type errOcupada string
+
+func (e errOcupada) Error() string { return string(e) }
 
 // APIAeropuerto habla con /api/v1/telefonos del backend.
 type APIAeropuerto struct {
@@ -40,8 +56,12 @@ func NuevaAPIAeropuerto(base string) *APIAeropuerto {
 	return &APIAeropuerto{base: strings.TrimRight(base, "/"), cliente: &http.Client{Timeout: 5 * time.Second}}
 }
 
-func (a *APIAeropuerto) Registrar(ctx context.Context, nombre, url string) (string, error) {
-	cuerpo, _ := json.Marshal(map[string]string{"nombre": nombre, "url": url})
+func (a *APIAeropuerto) Registrar(ctx context.Context, nombre, url string, camara int) (string, error) {
+	datos := map[string]any{"nombre": nombre, "url": url}
+	if camara > 0 {
+		datos["camara"], datos["elegida"] = camara, true
+	}
+	cuerpo, _ := json.Marshal(datos)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.base+"/api/v1/telefonos", bytes.NewReader(cuerpo))
 	if err != nil {
 		return "", err
@@ -52,6 +72,9 @@ func (a *APIAeropuerto) Registrar(ctx context.Context, nombre, url string) (stri
 		return "", errors.New("el backend de las cámaras en vivo no responde")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict && camara > 0 {
+		return "", errOcupada(fmt.Sprintf("cam%02d ya la tiene otro teléfono: elige otra.", camara))
+	}
 	if resp.StatusCode != http.StatusCreated {
 		return "", errorDe(resp)
 	}
@@ -98,6 +121,15 @@ func (a *APIAeropuerto) Telefonos(ctx context.Context) ([]Telefono, error) {
 		return nil, err
 	}
 	return lista, nil
+}
+
+func (a *APIAeropuerto) EnVivo(ctx context.Context) (EnVivo, error) {
+	var e EnVivo
+	datos, err := a.leerJSON(ctx, "/api/v1/envivo")
+	if err != nil {
+		return e, err
+	}
+	return e, json.Unmarshal(datos, &e)
 }
 
 // Personas junta la memoria de identidades para el panel «Personas» de la página:

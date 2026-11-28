@@ -93,6 +93,123 @@ export function juzgarSalto(estado: EstadoSalto | undefined, p: Punto, t: number
   return { veredicto: "descarta", estado: { ...estado, nuevo: mismo ? nuevo : { p, desde: t } } };
 }
 
+// --- Filtro de la ubicación (Kalman) ------------------------------------------------------
+// La homografía lleva el pie de la caja al plano: un par de píxeles que tiembla el pie de un cuadro a otro son decímetros
+// cerca de la cámara y metros lejos, y siempre a lo largo de la línea de vista. Sin filtrar, el 40 % de los pasos volvía
+// atrás (zigzag). El filtro sigue a cada persona con su posición y su velocidad y le cree poco a lo que se mide a lo largo de
+// la línea de vista (más cuanto más lejos) y mucho de costado: en las capturas del pasillo del 28/11 las vueltas atrás
+// bajaron del 31 % al 9 % y el punto quedó más cerca de su recorrido real (0,18 m en vez de 0,21 m), sin atrasarse.
+/** Error de lo medido a lo largo de la línea de vista (m): RUIDO_RADIAL_M + RUIDO_RADIAL_POR_M2 · distancia². */
+export const RUIDO_RADIAL_M = 0.25;
+export const RUIDO_RADIAL_POR_M2 = 0.0012;
+/** Error de costado (m): RUIDO_LATERAL_M + RUIDO_LATERAL_POR_M · distancia. */
+export const RUIDO_LATERAL_M = 0.12;
+export const RUIDO_LATERAL_POR_M = 0.006;
+/** Ubicada por el alto de su caja (el teléfono no reconoce la vista): la distancia tiene ~10 % de error. */
+export const RUIDO_POSE_POR_M = 0.1;
+/** Sin saber dónde está la cámara: el mismo error en toda dirección. */
+export const RUIDO_SIN_CAMARA_M = 0.35;
+/** Cuánto cambia de velocidad alguien que camina (m/s²) y lo más rápido que se le deja ir. */
+export const ACELERACION_M_S2 = 1;
+export const RAPIDEZ_MAX_M_S = 3;
+/** Más que esto sin medirla y el filtro empieza de nuevo donde se la vuelve a ver. */
+export const HUECO_FILTRO_MS = 2000;
+
+/** Una medida de la posición: dónde, cuándo (ms) y desde dónde la vio la cámara (null: no se sabe). */
+export type Medida = { p: Punto; t: number; camara?: Punto | null; porPose?: boolean };
+/** Posición y velocidad de una persona, su covarianza (4 × 4 por filas), su instante y el de la última medida que usó. */
+export type EstadoFiltro = { x: number; y: number; vx: number; vy: number; P: number[]; t: number; medida: number };
+
+/** Covarianza del error de una medida: alargada en la línea de vista de su cámara ([xx, xy, yy]). */
+export function ruidoDeMedida(m: Medida): [number, number, number] {
+  const c = m.camara;
+  const d = c ? Math.hypot(m.p[0] - c[0], m.p[1] - c[1]) : 0;
+  if (!c || !(d > 0.01)) return [RUIDO_SIN_CAMARA_M ** 2, 0, RUIDO_SIN_CAMARA_M ** 2];
+  const [ux, uy] = [(m.p[0] - c[0]) / d, (m.p[1] - c[1]) / d];
+  const radial = RUIDO_RADIAL_M + Math.max(RUIDO_RADIAL_POR_M2 * d * d, m.porPose ? RUIDO_POSE_POR_M * d : 0);
+  const lateral = RUIDO_LATERAL_M + RUIDO_LATERAL_POR_M * d;
+  const [a, b] = [radial * radial, lateral * lateral];
+  return [a * ux * ux + b * uy * uy, (a - b) * ux * uy, a * uy * uy + b * ux * ux];
+}
+
+/** Lleva el estado hasta la medida y la suma. Sin estado (o tras un hueco largo) empieza en la medida, quieta. */
+export function filtrarUbicacion(estado: EstadoFiltro | undefined, m: Medida): EstadoFiltro {
+  const [rxx, rxy, ryy] = ruidoDeMedida(m);
+  if (!estado || m.t - estado.t > HUECO_FILTRO_MS) {
+    return { x: m.p[0], y: m.p[1], vx: 0, vy: 0, P: [rxx, rxy, 0, 0, rxy, ryy, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], t: m.t, medida: m.t };
+  }
+  let { x, y, vx, vy } = estado;
+  let P = estado.P;
+  // Predicción con velocidad constante (dos teléfonos pueden mandar medidas apenas desordenadas: no se va hacia atrás).
+  const dt = Math.max(0, m.t - estado.t) / 1000;
+  if (dt > 0) {
+    x += vx * dt;
+    y += vy * dt;
+    const F = [1, 0, dt, 0, 0, 1, 0, dt, 0, 0, 1, 0, 0, 0, 0, 1];
+    const q = ACELERACION_M_S2 ** 2;
+    const [a, b, c] = [(q * dt ** 4) / 4, (q * dt ** 3) / 2, q * dt * dt];
+    const Q = [a, 0, b, 0, 0, a, 0, b, b, 0, c, 0, 0, b, 0, c];
+    P = suma(producto(producto(F, P), traspuesta(F)), Q);
+  }
+  // Corrección: S = P[0:2,0:2] + R, K = P[:,0:2] · S⁻¹.
+  const [sxx, sxy, syy] = [P[0] + rxx, P[1] + rxy, P[5] + ryy];
+  const det = sxx * syy - sxy * sxy;
+  if (!(det > 1e-12)) return { x, y, vx, vy, P, t: Math.max(estado.t, m.t), medida: m.t };
+  const [ixx, ixy, iyy] = [syy / det, -sxy / det, sxx / det];
+  const K: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [p0, p1] = [P[i * 4], P[i * 4 + 1]];
+    K.push(p0 * ixx + p1 * ixy, p0 * ixy + p1 * iyy);
+  }
+  const [ex, ey] = [m.p[0] - x, m.p[1] - y];
+  x += K[0] * ex + K[1] * ey;
+  y += K[2] * ex + K[3] * ey;
+  vx += K[4] * ex + K[5] * ey;
+  vy += K[6] * ex + K[7] * ey;
+  const rapidez = Math.hypot(vx, vy);
+  if (rapidez > RAPIDEZ_MAX_M_S) [vx, vy] = [(vx * RAPIDEZ_MAX_M_S) / rapidez, (vy * RAPIDEZ_MAX_M_S) / rapidez];
+  // P = P − K · P[0:2,:]
+  const nueva = [...P];
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) nueva[i * 4 + j] -= K[i * 2] * P[j] + K[i * 2 + 1] * P[4 + j];
+  return { x, y, vx, vy, P: nueva, t: Math.max(estado.t, m.t), medida: m.t };
+}
+
+function producto(A: number[], B: number[]): number[] {
+  const C = new Array<number>(16).fill(0);
+  for (let i = 0; i < 4; i++) for (let k = 0; k < 4; k++) for (let j = 0; j < 4; j++) C[i * 4 + j] += A[i * 4 + k] * B[k * 4 + j];
+  return C;
+}
+const traspuesta = (A: number[]) => A.map((_, n) => A[(n % 4) * 4 + Math.floor(n / 4)]);
+const suma = (A: number[], B: number[]) => A.map((v, n) => v + B[n]);
+
+// --- Cámara de cada teléfono en el en vivo ------------------------------------------------
+/** 6 → «cam06». */
+export const nombreCamara = (n: number) => `cam${String(n).padStart(2, "0")}`;
+
+/**
+ * A qué cámara de la zona (su índice en `camaras`) va cada teléfono. Primero los que dijeron qué cámara son (su número es
+ * esa cámara: 6 = cam06; si no es de esta zona, no toman ninguna); después los demás por su número de ingreso (1 = la primera
+ * de la zona), la que ya tenían o la primera libre.
+ */
+export function asignarCamaras(lista: { id: string; camara?: number; elegida?: boolean }[], camaras: string[], previa: Map<string, number>): Map<string, number> {
+  const resultado = new Map<string, number>();
+  const usadas = new Set<number>();
+  const tomar = (id: string, i: number) => {
+    if (i < 0 || i >= camaras.length || usadas.has(i) || resultado.has(id)) return false;
+    resultado.set(id, i);
+    usadas.add(i);
+    return true;
+  };
+  for (const t of lista) if (t.elegida && t.camara) tomar(t.id, camaras.indexOf(nombreCamara(t.camara)));
+  const sinElegir = lista.filter((t) => !t.elegida);
+  for (const t of sinElegir) if (t.camara) tomar(t.id, t.camara - 1);
+  for (const t of sinElegir) {
+    if (resultado.has(t.id)) continue;
+    if (!tomar(t.id, previa.get(t.id) ?? -1)) tomar(t.id, camaras.findIndex((_, i) => !usadas.has(i)));
+  }
+  return resultado;
+}
+
 /** Un recorrido en tramos: se corta donde dos puntos seguidos quedan a más de `corte` metros. */
 export function partirEnSaltos(puntos: Punto[], corte = CORTE_RECORRIDO_M): Punto[][] {
   const tramos: Punto[][] = [];

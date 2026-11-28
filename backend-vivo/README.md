@@ -52,7 +52,8 @@ La web reproduce el video original a su velocidad y dibuja encima las deteccione
 | Ruta | Qué |
 |---|---|
 | `GET /salud` | 200 si la base responde |
-| `GET/POST /api/v1/telefonos` · `DELETE /api/v1/telefonos/{id}` | lista de cámaras (`{nombre, url}` del MJPEG) |
+| `GET/POST /api/v1/telefonos` · `DELETE /api/v1/telefonos/{id}` | lista de cámaras (`{nombre, url}` del MJPEG). Con `"camara": 6, "elegida": true` el teléfono queda como `cam06` (409 si otro ya la tiene); sin elegir, el menor número libre |
+| `GET/PUT /api/v1/envivo` | si la web tiene prendido En vivo, en qué zona y con qué cámaras (`{activo, zona, camaras: ["cam06","cam07"]}`); la web lo renueva cada 3 s y se apaga solo a los 20 s sin renovar |
 | `GET /api/v1/videos` · `POST /api/v1/videos?nombre=` · `DELETE /api/v1/videos/{id}` | videos subidos en Videos (el cuerpo del POST es el archivo tal cual; la web siempre usa `modo=tiempo_real`) |
 | `GET /api/v1/videos/{id}/archivo` | el archivo, para el modelo y para que la web lo reproduzca mientras se procesa |
 | `PUT /api/v1/videos/{id}/resumen` | el resumen final, solo para el modelo (no pasa por nginx) |

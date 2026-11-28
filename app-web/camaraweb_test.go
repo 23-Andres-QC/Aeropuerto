@@ -33,17 +33,23 @@ type aeropuertoFalso struct {
 	urls      map[string]string
 	registros int
 	fallar    error
+	enVivo    EnVivo
 }
 
-func (a *aeropuertoFalso) Registrar(_ context.Context, nombre, u string) (string, error) {
+func (a *aeropuertoFalso) Registrar(_ context.Context, nombre, u string, camara int) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.fallar != nil {
 		return "", a.fallar
 	}
+	for _, t := range a.telefonos {
+		if camara > 0 && t.Camara == camara {
+			return "", errOcupada(fmt.Sprintf("cam%02d ya la tiene otro teléfono: elige otra.", camara))
+		}
+	}
 	a.registros++
 	id := fmt.Sprintf("tel-%d", a.registros)
-	a.telefonos = append(a.telefonos, Telefono{ID: id, Nombre: nombre})
+	a.telefonos = append(a.telefonos, Telefono{ID: id, Nombre: nombre, Camara: camara, Elegida: camara > 0})
 	a.urls[id] = u
 	return id, nil
 }
@@ -65,6 +71,12 @@ func (a *aeropuertoFalso) Telefonos(context.Context) ([]Telefono, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return append([]Telefono{}, a.telefonos...), nil
+}
+
+func (a *aeropuertoFalso) EnVivo(context.Context) (EnVivo, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.enVivo, nil
 }
 
 func (a *aeropuertoFalso) lista() []Telefono {
@@ -697,11 +709,11 @@ func TestAPIAeropuerto(t *testing.T) {
 	api := NuevaAPIAeropuerto(backend.URL + "/")
 	ctx := context.Background()
 
-	id, err := api.Registrar(ctx, "Entrada", "http://127.0.0.1:8092/video?token=abc")
+	id, err := api.Registrar(ctx, "Entrada", "http://127.0.0.1:8092/video?token=abc", 0)
 	if err != nil || id != "tel-ab12" || recibido["url"] != "http://127.0.0.1:8092/video?token=abc" {
 		t.Fatalf("Registrar = %q, %v (recibido %v)", id, err, recibido)
 	}
-	if _, err := api.Registrar(ctx, "lleno", "u"); err == nil || err.Error() != "máximo 8 teléfonos a la vez" {
+	if _, err := api.Registrar(ctx, "lleno", "u", 0); err == nil || err.Error() != "máximo 8 teléfonos a la vez" {
 		t.Fatalf("el error del backend debe llegar tal cual: %v", err)
 	}
 	if lista, err := api.Telefonos(ctx); err != nil || len(lista) != 1 || lista[0] != (Telefono{ID: "tel-ab12", Nombre: "Entrada"}) {
@@ -752,5 +764,50 @@ func TestCertificadoSeReutiliza(t *testing.T) {
 	}
 	if hoja.NotAfter.Sub(hoja.NotBefore) > 825*24*time.Hour || len(hoja.ExtKeyUsage) != 1 || hoja.ExtKeyUsage[0] != x509.ExtKeyUsageServerAuth {
 		t.Fatalf("certificado que iOS rechazaría: %v – %v, %v", hoja.NotBefore, hoja.NotAfter, hoja.ExtKeyUsage)
+	}
+}
+
+// Con el en vivo prendido la página dice qué cámara es: queda registrada con ese número, otra página no puede tomarla y
+// /envivo (también en el puerto público) dice qué cámaras quedan libres.
+func TestElegirCamaraDelEnVivo(t *testing.T) {
+	e := nuevoEntorno(t, time.Minute, "")
+	e.aeropuerto.enVivo = EnVivo{Activo: true, Zona: "Pasillo del Edificio D", Camaras: []string{"cam06", "cam07"}}
+	unirseCon := func(id, camara string) *websocket.Conn {
+		ws := conectarWS(t, e.srv.URL+"/ws?"+url.Values{"id": {id}, "nombre": {"tel"}}.Encode())
+		if err := ws.WriteJSON(map[string]string{"tipo": "unirse", "codigo": e.nuevoCodigo(t), "camara": camara}); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	if m := leerMensaje(t, unirseCon(idPrueba, "cam06")); m.Tipo != "unido" {
+		t.Fatalf("unirse como cam06: %+v", m)
+	}
+	if l := e.aeropuerto.lista(); len(l) != 1 || l[0].Camara != 6 || !l[0].Elegida {
+		t.Fatalf("registrada = %+v", l)
+	}
+	if m := leerMensaje(t, unirseCon("fedcba9876543210", "cam06")); m.Tipo != "error" || m.Reintentar || !strings.Contains(m.Mensaje, "cam06") {
+		t.Fatalf("cam06 tomada: %+v", m)
+	}
+	if m := leerMensaje(t, unirseCon("aaaaaaaaaaaaaaaa", "camara9")); m.Tipo != "error" || m.Reintentar {
+		t.Fatalf("cámara inválida: %+v", m)
+	}
+	publico := httptest.NewServer(e.servidor.Publico())
+	t.Cleanup(publico.Close)
+	resp, err := http.Get(publico.URL + "/envivo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var estado EstadoVivo
+	_ = json.NewDecoder(resp.Body).Decode(&estado)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !estado.Activo || estado.Zona != "Pasillo del Edificio D" ||
+		len(estado.Camaras) != 2 || !estado.Camaras[0].Ocupada || estado.Camaras[1].Ocupada {
+		t.Fatalf("/envivo = %d %+v", resp.StatusCode, estado)
+	}
+	e.aeropuerto.mu.Lock()
+	e.aeropuerto.enVivo = EnVivo{}
+	e.aeropuerto.mu.Unlock()
+	if estado, err := e.camaras.EnVivo(context.Background()); err != nil || estado.Activo || estado.Camaras == nil {
+		t.Fatalf("apagado = %+v, %v", estado, err)
 	}
 }

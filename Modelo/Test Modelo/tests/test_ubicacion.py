@@ -111,6 +111,17 @@ class TestUbicador(unittest.TestCase):
         u.ubicar("tel-2", 2, self.referencia, 0.0)  # su vista es la de A0: desde ahora empieza por esa
         self.assertEqual([r.nombre for r in u._orden("tel-2", 2)][0], "A0")
 
+    def test_cámara_elegida_va_siempre_primero(self):
+        # Un teléfono que dijo «soy cam06» prueba primero las de la cámara 6 aunque no reconozca la vista (el turno solo
+        # mueve a las demás); sin elegir, el turno también las corre (su número es su orden de ingreso, no su cámara).
+        from types import SimpleNamespace as Ref
+        u = Ubicador(self.carpeta)
+        u.referencias = [Ref(nombre=n, camara=c) for n, c in (("A0", 1), ("A1", 1), ("E0", 6), ("E1", 6), ("E2", 6), ("F0", 7))]
+        u.turno["tel-6"] = 4
+        self.assertEqual([r.nombre for r in u._orden("tel-6", 6, True)][:ubicacion.INTENTOS], ["E0", "E1", "E2"])
+        self.assertEqual([r.nombre for r in u._orden("tel-6", 6, True)][3:], ["A1", "F0", "A0"])  # las otras A0, A1, F0; 4 % 3 = 1
+        self.assertNotEqual([r.nombre for r in u._orden("tel-6", 6)][:3], ["E0", "E1", "E2"])
+
     def test_sin_referencias(self):
         self.assertIsNone(Ubicador.cargar(Path(tempfile.mkdtemp())))
 

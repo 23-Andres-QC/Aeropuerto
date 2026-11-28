@@ -397,8 +397,10 @@ class Replica:
         self.videos = {}  # id local -> cuadros de video mandados al servidor
         self.resumido = (time.monotonic(), {}, {})
 
-    def local(self, metodo, ruta):
-        pedido = urllib.request.Request(f"http://127.0.0.1:{PUERTO_VIVO}{ruta}", method=metodo)
+    def local(self, metodo, ruta, datos=None):
+        cuerpo = json.dumps(datos).encode() if datos is not None else None
+        pedido = urllib.request.Request(f"http://127.0.0.1:{PUERTO_VIVO}{ruta}", data=cuerpo, method=metodo,
+                                        headers={"Content-Type": "application/json"} if cuerpo else {})
         with urllib.request.urlopen(pedido, timeout=10) as respuesta:
             cuerpo = respuesta.read()
         return json.loads(cuerpo) if cuerpo else None
@@ -493,9 +495,17 @@ class Replica:
         for lid, t in locales.items():
             sid = espejos.get(lid)
             if sid is None:
+                # Con el mismo número de cámara que en la laptop (y elegida si el teléfono dijo qué cámara es).
+                nuevo = {"nombre": t["nombre"], "url": ESPEJO + lid, "simulado": bool(t.get("simulado")),
+                         "camara": int(t.get("camara") or 0), "elegida": bool(t.get("elegida"))}
                 try:
-                    sid = self.remoto("POST", "/api/v1/telefonos", {"nombre": t["nombre"], "url": ESPEJO + lid,
-                                                                    "simulado": bool(t.get("simulado"))})["id"]
+                    try:
+                        sid = self.remoto("POST", "/api/v1/telefonos", nuevo)["id"]
+                    except Rechazo as error:
+                        if not str(error).startswith("400 ") or "JSON" not in str(error):
+                            raise
+                        # Un servidor anterior no conoce camara ni elegida: se registra como antes.
+                        sid = self.remoto("POST", "/api/v1/telefonos", {k: nuevo[k] for k in ("nombre", "url", "simulado")})["id"]
                 except Rechazo as error:
                     if lid not in self.rechazados:
                         print(f"Réplica: el servidor no aceptó «{t['nombre']}»: {error}", flush=True)
@@ -522,6 +532,28 @@ class Replica:
             self.local("DELETE", "/api/v1/personas")
             print("Réplica: el servidor empezó una grabación; el modelo olvida a las personas de antes.", flush=True)
         self.epoca = epoca
+        self.copiar_en_vivo()
+
+    def copiar_en_vivo(self):
+        """El en vivo que prendió la web del servidor (zona y cámaras) pasa a la laptop: los teléfonos se unen aquí y su
+        página pregunta qué cámara son. Un servidor o un backend-vivo anterior, sin /envivo, no detiene lo demás."""
+        try:
+            en_vivo = self.remoto("GET", "/api/v1/envivo")
+            self.local("PUT", "/api/v1/envivo", {k: en_vivo[k] for k in ("activo", "zona", "camaras") if k in en_vivo})
+        except (OSError, ValueError, Rechazo, TypeError, KeyError) as error:
+            if not getattr(self, "aviso_en_vivo", False):
+                print(f"Réplica: no se pudo copiar el en vivo de la web ({error}); los teléfonos se unen sin elegir cámara.",
+                      flush=True)
+                self.aviso_en_vivo = True
+            return
+        if getattr(self, "aviso_en_vivo", False):
+            print("Réplica: el en vivo de la web llega otra vez a los teléfonos.", flush=True)
+            self.aviso_en_vivo = False
+        activo = (en_vivo.get("zona"), tuple(en_vivo.get("camaras") or ())) if en_vivo.get("activo") else None
+        if activo != getattr(self, "en_vivo", None):
+            self.en_vivo = activo
+            print(f"Réplica: en vivo en {activo[0]} ({', '.join(activo[1])}): los teléfonos eligen su cámara al unirse."
+                  if activo else "Réplica: la web apagó el en vivo; los teléfonos se unen sin elegir cámara.", flush=True)
 
     def publicar(self, lid, canal="detections/publish"):
         """Dónde van las cajas (o el video) de un teléfono en el servidor (None si ya no está)."""
@@ -619,7 +651,7 @@ def ip_laptop():
 def levantar_locales():
     """backend-vivo y camara-web de la laptop (con su configuración de siempre) y espera a que respondan."""
     try:
-        r = docker(*COMPOSE, "up", "-d", *SERVICIOS)
+        r = docker(*COMPOSE, "up", "-d", "--build", *SERVICIOS)  # con el código de ahora (un pull los cambia)
     except OSError:
         r = None
     if r is None or r.returncode != 0:

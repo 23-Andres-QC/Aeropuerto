@@ -618,6 +618,7 @@ class SesionEnVivo:
         self.ubicador, self._ubicando, self._ubicacion = ubicador, ThreadPoolExecutor(max_workers=1), None
         self._ubicado = {}  # teléfono -> cuándo se pidió su última ubicación (por turnos, ver _pedir_ubicacion)
         self.camaras, self.planos = {}, {}  # teléfono -> su número de cámara (orden de ingreso) / su última ubicación
+        self.elegidas = set()  # teléfonos que dijeron qué cámara son (su número es esa cámara: 6 = cam06)
         self.asociador, self.telefonos, self.clave = None, [], []
         self.t0, self.t = time.perf_counter(), -1.0
         self.ultimo, self.procesados, self.saltados = {}, {}, {}
@@ -776,7 +777,8 @@ class SesionEnVivo:
                 seguidor.appearance_interval = max(1, round(self._ventanas["appearance_interval"] * k))
 
     def _ubicar(self, frames, ahora):
-        ubicaciones = {cid: self.ubicador.ubicar(cid, self.camaras.get(cid), frame, ahora) for cid, frame in frames.items()}
+        ubicaciones = {cid: self.ubicador.ubicar(cid, self.camaras.get(cid), frame, ahora, cid in self.elegidas)
+                       for cid, frame in frames.items()}
         # Cada 5 s dice si el teléfono reconoce el lugar: sin eso, «no aparece en el mapa» no tiene explicación en el registro.
         if ahora - getattr(self, "_aviso_ubicacion", 0.0) >= 5.0:
             self._aviso_ubicacion = ahora
@@ -1034,6 +1036,7 @@ def main():
                         lectores[cid] = nuevo_lector(url_lectura(telefono["url"]))
                 nombres = {cid: t["nombre"] for cid, t in lista.items()}
                 sesion.camaras = {cid: t.get("camara") for cid, t in lista.items()}
+                sesion.elegidas = {cid for cid, t in lista.items() if t.get("elegida")}
                 clave = sorted((cid, lector.url) for cid, lector in lectores.items())
                 if sesion.clave != clave:
                     sesion.cambiar_telefonos(sorted(lectores), clave)

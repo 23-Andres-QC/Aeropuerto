@@ -41,6 +41,8 @@ func Nuevo(o Opciones) http.Handler {
 	m.HandleFunc("GET /api/v1/telefonos", a.telefonos)
 	m.HandleFunc("POST /api/v1/telefonos", a.agregarTelefono)
 	m.HandleFunc("DELETE /api/v1/telefonos/{id}", a.quitarTelefono)
+	m.HandleFunc("GET /api/v1/envivo", a.enVivo)
+	m.HandleFunc("PUT /api/v1/envivo", a.fijarEnVivo)
 	if o.Videos != nil {
 		m.HandleFunc("GET /api/v1/videos", a.videos)
 		m.HandleFunc("POST /api/v1/videos", a.subirVideo)
@@ -82,21 +84,43 @@ func (a api) agregarTelefono(w http.ResponseWriter, r *http.Request) {
 		URL    string `json:"url"`
 		// Simulado: una fuente de prueba; la web muestra lo que ve pero no guarda sus capturas.
 		Simulado bool `json:"simulado"`
+		// Camara: la que se pide (6 = cam06); Elegida: la eligió el teléfono, así que no se cambia por otra.
+		Camara  int  `json:"camara"`
+		Elegida bool `json:"elegida"`
 	}
 	if leer(w, r, 4096, &entrada) != nil {
 		fallar(w, http.StatusBadRequest, "JSON inválido")
 		return
 	}
-	agregar := a.Telefonos.Agregar
-	if entrada.Simulado {
-		agregar = a.Telefonos.AgregarSimulado
+	t, err := a.Telefonos.AgregarCon(telefonos.Nuevo{Nombre: entrada.Nombre, URL: entrada.URL, Simulado: entrada.Simulado,
+		Camara: entrada.Camara, Elegida: entrada.Elegida})
+	switch {
+	case errors.Is(err, telefonos.ErrOcupada):
+		fallar(w, http.StatusConflict, err.Error())
+	case err != nil:
+		fallar(w, http.StatusBadRequest, err.Error())
+	default:
+		escribir(w, http.StatusCreated, t)
 	}
-	t, err := agregar(entrada.Nombre, entrada.URL)
-	if err != nil {
+}
+
+// enVivo dice si la web tiene prendido el en vivo, en qué zona y con qué cámaras (lo lee la página de los teléfonos).
+func (a api) enVivo(w http.ResponseWriter, r *http.Request) {
+	escribir(w, http.StatusOK, a.Telefonos.EnVivo())
+}
+
+// fijarEnVivo lo prende (o renueva) y lo apaga: lo manda la web mientras está prendido.
+func (a api) fijarEnVivo(w http.ResponseWriter, r *http.Request) {
+	var e telefonos.EnVivo
+	if leer(w, r, 4096, &e) != nil {
+		fallar(w, http.StatusBadRequest, "JSON inválido")
+		return
+	}
+	if err := a.Telefonos.FijarEnVivo(e); err != nil {
 		fallar(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	escribir(w, http.StatusCreated, t)
+	escribir(w, http.StatusOK, a.Telefonos.EnVivo())
 }
 
 func (a api) quitarTelefono(w http.ResponseWriter, r *http.Request) {

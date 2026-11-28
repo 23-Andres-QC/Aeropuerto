@@ -94,20 +94,26 @@ class Ubicador:
         """El ubicador del sitio, o None si no tiene referencias."""
         return cls(carpeta) if (carpeta / "referencias.json").is_file() else None
 
-    def _orden(self, cid, camara):
-        """La última referencia que sirvió y luego las de su cámara; si nada sirve, en cada cuadro se prueban otras."""
+    def _orden(self, cid, camara, elegida=False):
+        """La última referencia que sirvió y luego las de su cámara; si nada sirve, en cada cuadro se prueban otras.
+        Si el teléfono eligió su cámara (elegida), las de esa cámara van siempre primero: solo las demás se van turnando."""
         previa = self.ultima.get(cid, (None,))[0]
         resto = sorted((r for r in self.referencias if r is not previa), key=lambda r: r.camara != camara)
+        if elegida:
+            propias = [r for r in resto if r.camara == camara]
+            otras = resto[len(propias):]
+            k = self.turno.get(cid, 0) % len(otras) if otras else 0
+            return ([previa] if previa is not None else []) + propias + otras[k:] + otras[:k]
         k = self.turno.get(cid, 0) % len(resto) if resto else 0
         return ([previa] if previa is not None else []) + resto[k:] + resto[:k]
 
-    def ubicar(self, cid, camara, frame, ahora):
+    def ubicar(self, cid, camara, frame, ahora, elegida=False):
         """{"sitio", "ancho", "H", "referencia", "coincidencias"}: la homografía de los píxeles del relevo (640 de
         ancho) de este cuadro a metros del plano; o la última si hace poco que no se reconoce la vista; o None."""
         puntos, descriptores = self.orb.detectAndCompute(a_media(frame), None)
         mejor = None
         cercana = (None, 0)
-        for referencia in self._orden(cid, camara)[:INTENTOS]:
+        for referencia in self._orden(cid, camara, elegida)[:INTENTOS]:
             G, n = referencia.comparar(puntos, descriptores)
             if n > cercana[1]:
                 cercana = (referencia.nombre, n)

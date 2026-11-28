@@ -1,4 +1,4 @@
-import { request } from "../../core/http";
+import { json, request } from "../../core/http";
 
 // Las cámaras en vivo tienen su propio backend (backend-vivo), separado del de los
 // sitios LAP y ESAN; nginx lo expone en /vivo/.
@@ -7,10 +7,13 @@ const VIVO = "/vivo/api/v1";
 export const RELEVO_VIVO = `${VIVO}/cameras`;
 
 /**
- * `camara`: su número por orden de ingreso (1, 2, …), que lo pone en cam01, cam02… del plano. `simulado`: una fuente de prueba
- * (se ve, pero lo que captura no se guarda en la base).
+ * `camara`: su número por orden de ingreso (1, 2, …), que lo pone en la primera, segunda… cámara de la zona; con `elegida`, la
+ * cámara que dijo ser al unirse (6 = cam06). `simulado`: una fuente de prueba (se ve, pero lo que captura no se guarda en la base).
  */
-export type Telefono = { id: string; nombre: string; url: string; camara?: number; simulado?: boolean };
+export type Telefono = { id: string; nombre: string; url: string; camara?: number; elegida?: boolean; simulado?: boolean };
+
+/** El en vivo prendido en la web: la zona y sus cámaras, para que cada teléfono elija la suya al unirse. */
+export type EnVivoTelefonos = { activo: boolean; zona?: string; camaras?: string[] };
 
 export type EstadoTelefono = {
   nombre: string;
@@ -71,4 +74,5 @@ export const api = {
   memoria: () => request<ResumenMemoria>(`${VIVO}/personas/resumen`),
   fichas: () => request<FichaPersona[]>(`${VIVO}/personas/fichas`),
   olvidarTodas: () => request<{ borradas: number }>(`${VIVO}/personas`, { method: "DELETE" }),
+  fijarEnVivo: (estado: EnVivoTelefonos) => request<EnVivoTelefonos>(`${VIVO}/envivo`, json("PUT", estado)),
 };

@@ -3,7 +3,9 @@ package telefonos
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestRegistro(t *testing.T) {
@@ -79,5 +81,62 @@ func TestFuenteSimulada(t *testing.T) {
 	}
 	if _, err = r.AgregarSimulado("otra", "no-es-una-url"); !errors.Is(err, ErrInvalido) {
 		t.Errorf("URL inválida = %v", err)
+	}
+}
+
+// Con el en vivo prendido el teléfono dice qué cámara es: queda con ese número, y si otro ya la tiene no entra.
+func TestCamaraElegida(t *testing.T) {
+	r := NuevoRegistro()
+	seis, err := r.AgregarCon(Nuevo{Nombre: "izquierda", URL: "http://h/video?token=6", Camara: 6, Elegida: true})
+	if err != nil || seis.Camara != 6 || !seis.Elegida {
+		t.Fatalf("cam06 elegida = %+v, %v", seis, err)
+	}
+	if _, err = r.AgregarCon(Nuevo{Nombre: "otro", URL: "http://h/video?token=x", Camara: 6, Elegida: true}); !errors.Is(err, ErrOcupada) {
+		t.Fatalf("cam06 tomada debe rechazarse: %v", err)
+	}
+	// Sin elegir, el menor libre (la 6 ya está tomada, pero el 1 no).
+	sin, _ := r.Agregar("sin elegir", "http://h/video?token=1")
+	if sin.Camara != 1 || sin.Elegida {
+		t.Fatalf("sin elegir = %+v", sin)
+	}
+	// Pedida sin elegir (la réplica conserva el número de la laptop): esa si está libre; si no, la menor libre.
+	siete, _ := r.AgregarCon(Nuevo{URL: "http://h/video?token=7", Camara: 7})
+	otra, _ := r.AgregarCon(Nuevo{URL: "http://h/video?token=7b", Camara: 7})
+	if siete.Camara != 7 || siete.Elegida || otra.Camara != 2 {
+		t.Fatalf("pedidas = %d y %d; quiero 7 y 2", siete.Camara, otra.Camara)
+	}
+	for _, mala := range []Nuevo{{URL: "http://h/video?token=m1", Camara: 100}, {URL: "http://h/video?token=m2", Camara: -1},
+		{URL: "http://h/video?token=m3", Elegida: true}} {
+		if _, err = r.AgregarCon(mala); !errors.Is(err, ErrInvalido) {
+			t.Errorf("%+v debería rechazarse: %v", mala, err)
+		}
+	}
+}
+
+func TestEnVivo(t *testing.T) {
+	r := NuevoRegistro()
+	if e := r.EnVivo(); e.Activo {
+		t.Fatalf("al empezar está apagado: %+v", e)
+	}
+	if err := r.FijarEnVivo(EnVivo{Activo: true, Zona: " Pasillo del Edificio D ", Camaras: []string{"cam06", "cam07"}}); err != nil {
+		t.Fatal(err)
+	}
+	if e := r.EnVivo(); !e.Activo || e.Zona != "Pasillo del Edificio D" || len(e.Camaras) != 2 || e.Camaras[1] != "cam07" {
+		t.Fatalf("prendido = %+v", e)
+	}
+	// Si la web deja de renovarlo, se apaga solo.
+	r.vence = time.Now().Add(-time.Second)
+	if e := r.EnVivo(); e.Activo {
+		t.Fatalf("vencido sigue prendido: %+v", e)
+	}
+	_ = r.FijarEnVivo(EnVivo{Activo: true, Zona: "Patio", Camaras: []string{"cam01"}})
+	if err := r.FijarEnVivo(EnVivo{Zona: "Patio", Camaras: []string{"cam01"}}); err != nil || r.EnVivo().Activo {
+		t.Fatalf("apagarlo: %v %+v", err, r.EnVivo())
+	}
+	for _, malo := range []EnVivo{{Activo: true, Camaras: []string{"cam1"}}, {Activo: true, Camaras: []string{"cam06", "cam06"}},
+		{Activo: true, Camaras: []string{"cam00"}}, {Activo: true, Zona: strings.Repeat("z", 61)}} {
+		if err := r.FijarEnVivo(malo); !errors.Is(err, ErrInvalido) {
+			t.Errorf("%+v debería rechazarse: %v", malo, err)
+		}
 	}
 }

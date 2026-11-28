@@ -347,3 +347,34 @@ func TestTelefonoSimuladoPorHTTP(t *testing.T) {
 		t.Fatalf("lista = %v %v", lista, err)
 	}
 }
+
+// La cámara que eligió el teléfono y el en vivo de la web, por HTTP.
+func TestCamaraElegidaYEnVivoPorHTTP(t *testing.T) {
+	s, _ := servidor(t)
+	resp, cuerpo := pedir(t, http.MethodPost, s.URL+"/api/v1/telefonos", map[string]any{"nombre": "izq", "url": "http://h/video?token=1",
+		"camara": 6, "elegida": true})
+	if resp.StatusCode != http.StatusCreated || cuerpo["camara"].(float64) != 6 || cuerpo["elegida"] != true {
+		t.Fatalf("POST con cámara = %d %v", resp.StatusCode, cuerpo)
+	}
+	resp, cuerpo = pedir(t, http.MethodPost, s.URL+"/api/v1/telefonos", map[string]any{"url": "http://h/video?token=2", "camara": 6, "elegida": true})
+	if resp.StatusCode != http.StatusConflict || !strings.Contains(cuerpo["error"].(string), "cam06") {
+		t.Fatalf("cam06 tomada = %d %v", resp.StatusCode, cuerpo)
+	}
+	if resp, cuerpo = pedir(t, http.MethodGet, s.URL+"/api/v1/envivo", nil); resp.StatusCode != http.StatusOK || cuerpo["activo"] != false {
+		t.Fatalf("GET apagado = %d %v", resp.StatusCode, cuerpo)
+	}
+	en := map[string]any{"activo": true, "zona": "Pasillo del Edificio D", "camaras": []string{"cam06", "cam07"}}
+	if resp, cuerpo = pedir(t, http.MethodPut, s.URL+"/api/v1/envivo", en); resp.StatusCode != http.StatusOK || cuerpo["activo"] != true {
+		t.Fatalf("PUT = %d %v", resp.StatusCode, cuerpo)
+	}
+	resp, cuerpo = pedir(t, http.MethodGet, s.URL+"/api/v1/envivo", nil)
+	if resp.StatusCode != http.StatusOK || cuerpo["zona"] != "Pasillo del Edificio D" || len(cuerpo["camaras"].([]any)) != 2 {
+		t.Fatalf("GET prendido = %d %v", resp.StatusCode, cuerpo)
+	}
+	if resp, _ = pedir(t, http.MethodPut, s.URL+"/api/v1/envivo", map[string]any{"activo": true, "camaras": []string{"x"}}); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("cámara inválida = %d", resp.StatusCode)
+	}
+	if resp, _ = pedir(t, http.MethodPut, s.URL+"/api/v1/envivo", en, "Origin", "https://otra.example"); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("otra página no lo cambia: %d", resp.StatusCode)
+	}
+}

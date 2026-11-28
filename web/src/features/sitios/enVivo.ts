@@ -1,6 +1,6 @@
 // Modo EN VIVO de todo el sistema. Mientras está activo, un único motor (que sigue corriendo al cambiar de sección)
-// toma los teléfonos que procesa el modelo (Teléfonos) como las cámaras del sitio en el orden en que se unen
-// (el primero es cam01 y el segundo cam02; cam03 es solo de los videos grabados), proyecta cada persona detectada al plano con la
+// toma los teléfonos que procesa el modelo (Teléfonos) como las cámaras del sitio: la que cada teléfono eligió al unirse
+// o, si no eligió, en el orden en que se unen (en el patio el primero es cam01 y el segundo cam02), proyecta cada persona detectada al plano con la
 // calibración de esa cámara y su pose actual, y va acumulando lo que En vivo e Insights muestran: posiciones,
 // rastros, mapa de calor, tiempo en cada zona, rutas y flujos.
 import { computed, ref, shallowRef, watch } from "vue";
@@ -9,7 +9,7 @@ import { json, request, socketPersistente } from "../../core/http";
 import { colorPersona } from "../../shared/format";
 import { api as apiVivo, RELEVO_VIVO, type Detecciones, type EstadoServicio, type EstadoTelefono, type Telefono, type UbicacionPlano } from "../telefonos/api";
 import { api, mapaDelSitio, type Camara, type Config, type Mapa, type Punto } from "./api";
-import { CELDA_CALOR, dentro, entradasPorIntervalo as entradasEntre, juzgarSalto, partirEnSaltos, resumir, zonasDelLugar, type EstadoSalto, type ResumenVivo } from "./analisisVivo";
+import { asignarCamaras, CELDA_CALOR, dentro, entradasPorIntervalo as entradasEntre, filtrarUbicacion, juzgarSalto, partirEnSaltos, resumir, zonasDelLugar, type EstadoFiltro, type EstadoSalto, type ResumenVivo } from "./analisisVivo";
 import type { PersonaPlano, RecorridoPlano } from "./components/PlanoSitio.vue";
 
 export { CELDA_CALOR };
@@ -52,8 +52,6 @@ const PUNTOS_HISTORIA = 600;
  * les suma el tiempo real que pasó entre dos vueltas.
  */
 const REFRESCO_MS = 100;
-/** Suavizado del punto (constante de tiempo): solo quita el temblor de la caja, casi sin atrasarlo. */
-const SUAVIZADO_S = 0.08;
 /** Lo acumulado (calor, historia, conteo) se repinta una vez por segundo. */
 const REPINTAR_MS = 1000;
 /** Tope de posiciones guardadas por persona (a una por segundo, más de cinco horas). */
@@ -83,7 +81,8 @@ export function fijarModoVivo(valor: boolean) {
   }
 }
 
-type Observacion = { clave: string; id: number | null; x: number; y: number; alto: number; cam: string };
+/** Una persona en un cuadro: dónde cae en el plano, cuándo se midió (ms), desde dónde la ve su cámara y si fue por el alto de su caja. */
+type Observacion = { clave: string; id: number | null; x: number; y: number; alto: number; cam: string; t: number; origen: Punto | null; porPose: boolean };
 type Cuadro = { llegada: number; observaciones: Observacion[] };
 
 export type PersonaViva = { clave: string; id: number | null; camaras: string[] };
@@ -198,6 +197,8 @@ const rastros = new Map<string, { puntos: Punto[]; visto: number; color: string 
 const suavizadas = new Map<string, Punto>();
 /** Último punto bueno de cada persona, para no seguir los saltos de su ubicación (ver juzgarSalto). */
 const saltos = new Map<string, EstadoSalto>();
+/** Posición y velocidad filtradas de cada persona (ver filtrarUbicacion): sin el temblor de la ubicación en la línea de vista. */
+const filtros = new Map<string, EstadoFiltro>();
 /** Pasado esto sin verla, se olvida su último punto bueno (igual ya alcanzaría a estar en cualquier lugar del plano). */
 const OLVIDAR_SALTO_MS = 30_000;
 /**
@@ -313,7 +314,7 @@ const uniones = new Map<string, number>();
 /** ID que se unió a otro (el de la derecha): su captura no debe contarse como otra persona. */
 const idsUnidos = new Map<number, number>();
 
-type Fusionable = { x: number; y: number; peso: number; id: number | null; camaras: Set<string>; altoMax: number; camMejor: string };
+type Fusionable = { x: number; y: number; peso: number; id: number | null; camaras: Set<string>; altoMax: number; camMejor: string; t: number; origen: Punto | null; porPose: boolean };
 function unirCercanas(acumulado: Map<string, Fusionable>, t: number): void {
   if (!unirPorPosicion.value || acumulado.size < 2) {
     uniones.clear();
@@ -350,13 +351,15 @@ function unirCercanas(acumulado: Map<string, Fusionable>, t: number): void {
     a.y = (a.y / a.peso) * wa + (b.y / b.peso) * wb;
     a.peso = wa + wb;
     b.camaras.forEach((c) => a.camaras.add(c));
-    if (b.altoMax > a.altoMax) a.camMejor = b.camMejor;
+    if (b.altoMax > a.altoMax) [a.camMejor, a.origen, a.porPose] = [b.camMejor, b.origen, b.porPose];
     a.altoMax = Math.max(wa, wb);
+    a.t = Math.max(a.t, b.t);
     if (b.id != null && a.id != null) idsUnidos.set(b.id, a.id);
     acumulado.delete(mejor);
     rastros.delete(mejor);
     suavizadas.delete(mejor);
     saltos.delete(mejor);
+    filtros.delete(mejor);
     unidas++;
   }
   for (const [k, visto] of [...uniones]) if (t - visto > VIDA_UNION_MS) uniones.delete(k);
@@ -408,28 +411,12 @@ const proyectores = computed(() => {
   return new Map(camarasVivo.value.map((cid) => [cid, m ? proyectorAlcance(camaras.value?.find((c) => c.camera_id === cid), m) : null] as const));
 });
 
+/** Cada teléfono a su cámara: la que eligió al unirse o, si no eligió, la de su número de ingreso (ver asignarCamaras). */
 function asignar(lista: Telefono[]) {
-  const ids = new Set(lista.map((t) => t.id));
-  for (const id of [...asignacion.keys()]) {
-    if (ids.has(id)) continue;
-    asignacion.delete(id);
-    cuadros.delete(id);
-  }
-  // Cada teléfono va a la cámara de su número (por orden de ingreso: el primero cam01, a la izquierda; el segundo cam02, a la
-  // derecha); uno sin número toma la primera libre.
-  for (const t of lista) {
-    const propia = t.camara != null && t.camara >= 1 && t.camara <= camarasVivo.value.length ? t.camara - 1 : -1;
-    if (propia >= 0 && asignacion.get(t.id) === propia) continue;
-    if (propia >= 0) {
-      for (const [otro, i] of [...asignacion]) if (i === propia && otro !== t.id) asignacion.delete(otro);
-      asignacion.set(t.id, propia);
-      continue;
-    }
-    if (asignacion.has(t.id)) continue;
-    const usadas = new Set(asignacion.values());
-    const libre = camarasVivo.value.findIndex((_, i) => !usadas.has(i));
-    if (libre >= 0) asignacion.set(t.id, libre);
-  }
+  const nueva = asignarCamaras(lista, camarasVivo.value, asignacion);
+  for (const id of [...cuadros.keys()]) if (!nueva.has(id)) cuadros.delete(id);
+  asignacion.clear();
+  for (const [id, i] of nueva) asignacion.set(id, i);
   asignacionVersion.value++;
 }
 
@@ -550,6 +537,10 @@ function alDetecciones(id: string, ev: MessageEvent) {
     return;
   }
   const observaciones: Observacion[] = [];
+  // La hora del modelo (la misma para todos los teléfonos): el filtro mide el tiempo entre dos medidas con ella, no con la
+  // llegada, que se atrasa o se adelanta con la red.
+  const medida = Number.isFinite(m.ts) && m.ts > 0 ? m.ts * 1000 : Date.now();
+  const origen = camaras.value?.find((c) => c.camera_id === cid)?.position ?? null;
   for (const p of m.people ?? []) {
     // Solo quien tiene ID global va al plano: sin él, la misma persona que otra cámara ya identificó saldría dos veces.
     if (p.global_id == null) continue;
@@ -566,6 +557,9 @@ function alDetecciones(id: string, ev: MessageEvent) {
       y: punto[1],
       alto: Math.max(1, y2 - y1),
       cam: cid,
+      t: medida,
+      origen,
+      porPose: !plano,
     });
   }
   cuadros.set(id, { llegada: Date.now(), observaciones });
@@ -583,7 +577,17 @@ function sincronizarSockets() {
   }
 }
 
+/**
+ * Le dice a backend-vivo que el en vivo está prendido, en qué zona y con qué cámaras (o que se apagó): la página de los
+ * teléfonos lo lee para preguntar «¿qué cámara eres?» antes de unirse. Se renueva en cada sondeo; si la web se cierra, vence solo.
+ */
+function publicarEnVivo(activo: boolean) {
+  const estado = activo ? { activo: true, zona: zonaVivo.value ?? config.value?.site.name ?? "", camaras: camarasVivo.value } : { activo: false };
+  apiVivo.fijarEnVivo(estado).catch(() => undefined);
+}
+
 async function sondear() {
+  publicarEnVivo(true);
   try {
     telefonos.value = await apiVivo.telefonos();
     error.value = "";
@@ -618,8 +622,7 @@ function componer() {
   // Tiempo real desde la vuelta anterior (con tope: una pestaña en segundo plano no suma de golpe minutos).
   const dt = ultimaVuelta ? Math.min(1, Math.max(0, (t - ultimaVuelta) / 1000)) : REFRESCO_MS / 1000;
   ultimaVuelta = t;
-  const alfa = 1 - Math.exp(-dt / SUAVIZADO_S);
-  type Acum = { x: number; y: number; peso: number; id: number | null; camaras: Set<string>; altoMax: number; camMejor: string };
+  type Acum = Fusionable;
   const vistas = new Map<string, { tel: string; cid: string | undefined; o: Observacion }[]>();
   for (const [tel, cuadro] of cuadros) {
     if (t - cuadro.llegada > VIGENCIA_MS) continue;
@@ -636,7 +639,8 @@ function componer() {
     const actual = lista.find((v) => v.tel === camaraPreferida.get(clave));
     const elegida = actual && mayor.o.alto <= CAMBIO_DE_CAMARA * actual.o.alto ? actual : mayor;
     camaraPreferida.set(clave, elegida.tel);
-    const a: Acum = { x: elegida.o.x, y: elegida.o.y, peso: 1, id: elegida.o.id, camaras: new Set<string>(), altoMax: elegida.o.alto, camMejor: elegida.cid ?? "" };
+    const a: Acum = { x: elegida.o.x, y: elegida.o.y, peso: 1, id: elegida.o.id, camaras: new Set<string>(), altoMax: elegida.o.alto, camMejor: elegida.cid ?? "",
+      t: elegida.o.t, origen: elegida.o.origen, porPose: elegida.o.porPose };
     for (const v of lista) {
       if (v.cid) a.camaras.add(v.cid);
     }
@@ -661,8 +665,14 @@ function componer() {
       lista.push({ clave, id: a.id, camaras: [...a.camaras].sort() });
       continue;
     }
-    // En un lugar nuevo (confirmado, o al volver a verla lejos) va directo, sin deslizarse desde el anterior.
-    const punto: Punto = previo && juicio.veredicto === "sigue" ? [previo[0] + alfa * (bruto[0] - previo[0]), previo[1] + alfa * (bruto[1] - previo[1])] : bruto;
+    // Cada medida nueva pasa por el filtro (la misma medida en la vuelta siguiente no cuenta dos veces). En un lugar nuevo
+    // (confirmado, o al volver a verla lejos) empieza de nuevo ahí, sin deslizarse desde el anterior.
+    const medida = { p: bruto, t: a.t, camara: a.origen, porPose: a.porPose };
+    let filtro = filtros.get(clave);
+    if (juicio.veredicto === "salta" || !filtro) filtro = filtrarUbicacion(undefined, medida);
+    else if (filtro.medida !== a.t) filtro = filtrarUbicacion(filtro, medida);
+    filtros.set(clave, filtro);
+    const punto: Punto = [filtro.x, filtro.y];
     suavizadas.set(clave, punto);
 
     const rastro = rastros.get(clave) ?? { puntos: [], visto: t, color };
@@ -718,6 +728,7 @@ function componer() {
     if (area > 0) densidadMax.set(zona, Math.max(densidadMax.get(zona) ?? 0, n / area));
   }
   for (const clave of [...suavizadas.keys()]) if (!acumulado.has(clave)) suavizadas.delete(clave);
+  for (const clave of [...filtros.keys()]) if (!acumulado.has(clave)) filtros.delete(clave);
   for (const [clave, s] of [...saltos]) if (t - s.t > OLVIDAR_SALTO_MS) saltos.delete(clave);
   const recorridos: RecorridoPlano[] = [];
   // Grabando, el recorrido de cada persona queda en el mapa toda la captura (es lo que se guarda en Registros): el de quien
@@ -760,6 +771,7 @@ export function reiniciarVivo() {
   rastros.clear();
   suavizadas.clear();
   saltos.clear();
+  filtros.clear();
   camaraPreferida.clear();
   capturaDePrueba.value = false;
   uniones.clear();
@@ -946,6 +958,7 @@ function cerrarCaptura() {
   grabando.value = false;
   detener();
   const apagado = !modoVivo.value;
+  if (apagado) publicarEnVivo(false);
   void (async () => {
     if (p) await enviarCaptura(p, false);
     if (apagado) await olvidarAlApagar();
@@ -1126,7 +1139,7 @@ export const zonasVivo = computed(() => zonasDelPlano(config.value?.plano?.capas
 /** La zona del en vivo (null en un sitio con una sola zona grabada), y su clave en el plano: «sitio» o el nombre de su capa. */
 export const zonaVivo = computed(() => (config.value?.plano?.capas?.length ? (zonasVivo.value.find((z) => z.nombre === zonaElegida.value) ?? zonasVivo.value[0]).nombre : null));
 export const claveVivo = computed(() => (zonaVivo.value ? zonasVivo.value.find((z) => z.nombre === zonaVivo.value)!.clave : null));
-/** Las cámaras que toman los teléfonos en esta zona del en vivo, en el orden en que se van conectando. */
+/** Las cámaras que toman los teléfonos en esta zona del en vivo: las que se ofrecen al unirse y, sin elegir, en el orden en que se conectan. */
 export const camarasVivo = computed(() => (zonaVivo.value ? CAMARAS_POR_ZONA[zonaVivo.value] ?? CAMARAS_OTRA_ZONA : ["cam01", "cam02"]));
 
 /**
@@ -1153,9 +1166,10 @@ export function elegirZonaVivo(z: ZonaEnVivo) {
     /* sin localStorage la zona no se recuerda tras recargar */
   }
   preguntandoZona.value = false;
-  asignacion.clear(); // los teléfonos vuelven a tomar cámara por orden, en las de esta zona
+  asignacion.clear(); // los teléfonos vuelven a tomar cámara (la elegida o por orden) en las de esta zona
   asignacionVersion.value++;
   fijarModoVivo(true);
+  if (corriendo) publicarEnVivo(true);
 }
 
 export const motorVivo = { mapa, config, zonas, ranuras, sobrantes, vivas, calor, historias, sinUbicar, conteo, resumen, servicioActivo, error, inicio, ahora };

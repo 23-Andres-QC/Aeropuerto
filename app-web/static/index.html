@@ -22,6 +22,12 @@
       Este navegador solo permite la cámara por <strong>HTTPS</strong>. Abre esta página con <code>https://</code>.
     </p>
 
+    <div id="eleccion" class="eleccion" hidden>
+      <h2 class="eleccion-titulo">¿QUÉ CÁMARA ERES?</h2>
+      <p class="eleccion-zona" data-zona></p>
+      <div class="eleccion-opciones" role="radiogroup" aria-label="Cámara" data-opciones></div>
+    </div>
+
     <label for="nombre">Nombre de esta cámara</label>
     <input id="nombre" maxlength="40" autocomplete="off" spellcheck="false" placeholder="Ej. Entrada norte">
     <label for="codigo">Código de unión</label>
@@ -58,6 +64,13 @@
       <select id="camaras" aria-label="Cámara" hidden></select>
       <button id="abrir-personas" class="opcion" type="button">Personas</button>
       <button id="salir" class="peligro" type="button">Salir</button>
+    </div>
+    <div id="eleccion-encima" class="eleccion-encima" hidden>
+      <div class="eleccion">
+        <h2 class="eleccion-titulo">¿QUÉ CÁMARA ERES?</h2>
+        <p class="eleccion-zona" data-zona></p>
+        <div class="eleccion-opciones" role="radiogroup" aria-label="Cámara" data-opciones></div>
+      </div>
     </div>
   </section>
 

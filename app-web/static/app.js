@@ -45,6 +45,8 @@ const ATRASO_BAJA_POR_S = 0.1;
 const BANDA_SUBE_MS = 15;
 const BANDA_BAJA_MS = 40;
 const SALTO_ATRASO_MS = 400;
+// Cada cuánto se pregunta si la web prendió el en vivo (y qué cámaras quedan libres).
+const SONDEO_VIVO_MS = 2000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -85,6 +87,11 @@ const app = {
   mostrado: null, // el cuadro del búfer que está en pantalla
   atraso: 0, // ms con que se muestra la pantalla ahora (va de a poco hacia retrasoActual)
   horaAtraso: 0,
+  // En vivo de la web: con él prendido, el teléfono dice qué cámara de la zona es antes de unirse.
+  vivo: { activo: false, zona: '', camaras: [] },
+  camaraElegida: null, // la que se eligió en el inicio («cam06»)
+  camaraUnida: null, // con la que está unida esta pestaña (null: se unió sin elegir)
+  uniendose: false,
 };
 
 const video = $('video');
@@ -221,7 +228,8 @@ function conectar() {
   app.unida = false;
   // El código y la clave van en el primer mensaje, no en la URL (quedaría en los registros del servidor). El código va
   // siempre: no vence, así que si el servicio se reinició y ya no conoce la clave, la cámara se vuelve a unir sola.
-  ws.onopen = () => ws.send(JSON.stringify({ tipo: 'unirse', codigo: $('codigo').value.trim(), clave: app.clave || '' }));
+  ws.onopen = () => ws.send(JSON.stringify({ tipo: 'unirse', codigo: $('codigo').value.trim(), clave: app.clave || '',
+    camara: app.camaraUnida || '' }));
   app.enVuelo = [];
   app.capturas = [];
   app.codificando = false;
@@ -404,9 +412,9 @@ function mostrarEstado() {
     chip.className = 'chip error';
     chip.textContent = app.motivo ? `${app.motivo} · reintentando…` : 'Conectando…';
   } else {
-    // Solo la cámara en vivo y su número (por orden de ingreso: 1 izquierda, 2 derecha), sin datos del procesamiento.
+    // Solo la cámara en vivo: la que eligió o su número (por orden de ingreso: 1 izquierda, 2 derecha), sin datos del procesamiento.
     chip.className = 'chip procesando';
-    chip.textContent = app.camara ? `En vivo · Cámara ${app.camara}` : 'En vivo';
+    chip.textContent = app.camaraUnida ? `En vivo · ${app.camaraUnida}` : app.camara ? `En vivo · Cámara ${app.camara}` : 'En vivo';
   }
   const ahora = performance.now();
   app.envios = app.envios.filter((t) => ahora - t < 1000);
@@ -763,6 +771,94 @@ function cerrarPersonas() {
   $('personas').hidden = true;
 }
 
+// ---------- ¿Qué cámara eres? (en vivo de la web) ----------
+
+// La web prendió el en vivo en una zona: la página muestra sus cámaras en grande y no deja unirse sin elegir una. Si no
+// responde, queda lo último que se supo; una respuesta sin en vivo (o un servicio anterior, sin /envivo) lo apaga.
+async function leerEnVivo() {
+  let datos = null;
+  try {
+    const resp = await fetch('envivo', { cache: 'no-store' });
+    if (!resp.ok && resp.status !== 404) return;
+    datos = resp.ok ? await resp.json() : null;
+  } catch {
+    return;
+  }
+  const camaras = datos && datos.activo && Array.isArray(datos.camaras)
+    ? datos.camaras.filter((c) => c && /^cam\d{2}$/.test(c.id)).map((c) => ({ id: c.id, ocupada: !!c.ocupada }))
+    : [];
+  app.vivo = camaras.length ? { activo: true, zona: String(datos.zona || ''), camaras } : { activo: false, zona: '', camaras: [] };
+  pintarEnVivo();
+}
+
+function pintarEnVivo() {
+  const v = app.vivo;
+  if (!app.uniendose && app.camaraElegida && !v.camaras.some((c) => c.id === app.camaraElegida && !c.ocupada)) app.camaraElegida = null;
+  $('eleccion').hidden = !v.activo;
+  if (v.activo) pintarOpciones($('eleccion'), v, app.camaraElegida, (id) => {
+    app.camaraElegida = id;
+    $('error-inicio').hidden = true;
+    pintarEnVivo();
+  });
+  actualizarBotonUnirse();
+  // Ya transmitiendo sin una cámara de esta zona (se unió antes de prender el en vivo): elige y se vuelve a unir como esa.
+  const encima = app.activa && v.activo && !v.camaras.some((c) => c.id === app.camaraUnida);
+  $('eleccion-encima').hidden = !encima;
+  if (encima) {
+    // Su propio número (el de su orden de ingreso) no está ocupado por otro: lo deja al volver a unirse.
+    const propia = app.camara ? `cam${String(app.camara).padStart(2, '0')}` : null;
+    pintarOpciones($('eleccion-encima'), { ...v, camaras: v.camaras.map((c) => (c.id === propia ? { ...c, ocupada: false } : c)) },
+      null, unirseComo);
+  }
+}
+
+function actualizarBotonUnirse() {
+  const boton = $('unirse');
+  const falta = app.vivo.activo && !app.camaraElegida;
+  boton.disabled = app.uniendose || falta;
+  boton.textContent = !app.vivo.activo ? 'Unirse con la cámara' : falta ? 'Elige tu cámara' : `Unirse como ${app.camaraElegida}`;
+}
+
+// Un botón grande por cámara de la zona; las que ya tiene otro teléfono no se pueden elegir. Solo se rehace si cambió algo.
+function pintarOpciones(contenedor, v, elegida, alElegir) {
+  contenedor.querySelector('[data-zona]').textContent = v.zona;
+  const opciones = contenedor.querySelector('[data-opciones]');
+  const clave = JSON.stringify([v.camaras, elegida]);
+  if (opciones.dataset.clave === clave) return;
+  opciones.dataset.clave = clave;
+  opciones.replaceChildren(...v.camaras.map((c) => {
+    const boton = document.createElement('button');
+    boton.type = 'button';
+    boton.className = 'opcion-camara';
+    boton.setAttribute('role', 'radio');
+    boton.setAttribute('aria-checked', String(c.id === elegida));
+    boton.disabled = c.ocupada;
+    const nombre = document.createElement('b');
+    nombre.textContent = c.id;
+    boton.append(nombre);
+    if (c.ocupada) {
+      const nota = document.createElement('small');
+      nota.textContent = 'ocupada';
+      boton.append(nota);
+    }
+    boton.addEventListener('click', () => alElegir(c.id));
+    return boton;
+  }));
+}
+
+// Elegida encima del video: sale de Teléfonos y vuelve a unirse como esa cámara (después de que su salida llegó: si no,
+// su número todavía figuraría ocupado).
+const ESPERA_SALIDA_MS = 800;
+async function unirseComo(id) {
+  salir();
+  app.camaraElegida = id;
+  app.uniendose = true;
+  actualizarBotonUnirse();
+  await new Promise((listo) => setTimeout(listo, ESPERA_SALIDA_MS));
+  app.uniendose = false;
+  await unirse();
+}
+
 // ---------- Entrar y salir ----------
 
 async function unirse() {
@@ -775,19 +871,27 @@ async function unirse() {
     mostrarError('Escribe el código de unión (o escanea el QR de Teléfonos).');
     return;
   }
-  $('unirse').disabled = true;
+  if (app.vivo.activo && !app.camaraElegida) {
+    mostrarError('Elige qué cámara eres.');
+    return;
+  }
+  app.uniendose = true;
+  actualizarBotonUnirse();
   try {
     await abrirCamara(leer('camara-web.dispositivo'));
   } catch (e) {
-    $('unirse').disabled = false;
+    app.uniendose = false;
+    actualizarBotonUnirse();
     mostrarError(mensajeCamara(e));
     return;
   }
+  app.uniendose = false;
   guardar('camara-web.nombre', $('nombre').value.trim());
-  Object.assign(app, { activa: true, id: nuevoId(), idas: [], envios: [] });
+  Object.assign(app, { activa: true, id: nuevoId(), idas: [], envios: [], camaraUnida: app.vivo.activo ? app.camaraElegida : null });
   $('nombre-camara').textContent = $('nombre').value.trim();
   $('inicio').hidden = true;
   $('camara').hidden = false;
+  pintarEnVivo();
   mostrarEstado();
   conectar();
   bucleEnvio();
@@ -803,7 +907,7 @@ function terminar(mensaje) {
   const ws = app.ws;
   clearTimeout(app.reintento);
   Object.assign(app, { activa: false, id: null, clave: null, unida: false, ws: null, motivo: null, lectores: 0, espectadores: 0,
-    det: null, proceso: null });
+    det: null, proceso: null, camaraUnida: null });
   dibujarCajas();
   if (ws) ws.close();
   detenerCamara();
@@ -811,8 +915,9 @@ function terminar(mensaje) {
   app.wakeLock = null;
   $('camara').hidden = true;
   $('inicio').hidden = false;
-  $('unirse').disabled = false;
+  pintarEnVivo();
   if (mensaje) mostrarError(mensaje);
+  void leerEnVivo(); // si la cámara estaba tomada, que se vea ocupada enseguida
 }
 
 function iniciar() {
@@ -849,6 +954,9 @@ function iniciar() {
     mostrarEstado();
     dibujarCajas(); // borra las cajas si el modelo dejó de mandarlas
   }, 500);
+  pintarEnVivo();
+  void leerEnVivo();
+  setInterval(leerEnVivo, SONDEO_VIVO_MS);
 }
 
 iniciar();

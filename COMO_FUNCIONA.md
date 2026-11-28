@@ -188,7 +188,8 @@ Los resultados se guardan en `trajectory_points.zone_id`, `spatial_events` y `se
 Se activa con el botón de la cabecera, y también entra solo cuando se conecta un teléfono procesado. Lo calcula un solo motor en el navegador, que sigue corriendo al cambiar de sección.
 
 - **Orden de llegada:**
-  - cada teléfono recibe un número al unirse (backend-vivo): el menor libre. El primero es la **Cámara 1** (`cam01`, izquierda del plano) y el segundo la **Cámara 2** (`cam02`, derecha);
+  - con En vivo prendido, el teléfono elige su cámara antes de unirse («¿QUÉ CÁMARA ERES?»: en el pasillo, `cam06` o `cam07`) y queda con ese número; el modelo prueba primero las referencias de esa cámara;
+  - sin elegir, cada teléfono recibe un número al unirse (backend-vivo): el menor libre. El primero es la **Cámara 1** (`cam01`, izquierda del plano) y el segundo la **Cámara 2** (`cam02`, derecha);
   - si uno se va y vuelve a entrar, recupera el número libre más bajo;
   - el número se ve en la página de cámara («En vivo · Cámara 1») y en Teléfonos.
 - **Cómo se ubica a una persona en el plano:**

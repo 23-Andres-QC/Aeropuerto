@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"log"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -157,9 +159,9 @@ func (cs *Camaras) Codigos() *Codigos { return cs.codigos }
 // GuardarCodigosEn carga los códigos de unión de archivo y guarda ahí cada cambio (antes de atender a nadie).
 func (cs *Camaras) GuardarCodigosEn(archivo string) { cs.codigos = NuevosCodigos(archivo) }
 
-// Conectar asocia la pestaña c a la cámara id. Si es nueva la registra en
-// Teléfonos; si vuelve dentro de la espera conserva su registro (y su token).
-func (cs *Camaras) Conectar(ctx context.Context, id, nombre, codigo, clave string, c *Conexion) (*Dispositivo, error) {
+// Conectar asocia la pestaña c a la cámara id. Si es nueva la registra en Teléfonos (con la cámara que eligió, si
+// camara > 0); si vuelve dentro de la espera conserva su registro (y su token).
+func (cs *Camaras) Conectar(ctx context.Context, id, nombre, codigo, clave string, camara int, c *Conexion) (*Dispositivo, error) {
 	cs.registro.Lock()
 	defer cs.registro.Unlock()
 	cs.mu.Lock()
@@ -198,7 +200,7 @@ func (cs *Camaras) Conectar(ctx context.Context, id, nombre, codigo, clave strin
 	}
 	nombre = limpiarNombre(nombre)
 	token := aleatorio()
-	telefono, err := cs.aeropuerto.Registrar(ctx, nombre, cs.urlMJPEG+"/video?token="+token)
+	telefono, err := cs.aeropuerto.Registrar(ctx, nombre, cs.urlMJPEG+"/video?token="+token, camara)
 	if err != nil {
 		cs.codigos.Devolver(usado)
 		return nil, err
@@ -365,6 +367,55 @@ func (cs *Camaras) PorToken(token string) *Dispositivo {
 		}
 	}
 	return nil
+}
+
+// CamaraVivo es una cámara del en vivo para la página: si ya la tiene un teléfono, no se puede elegir.
+type CamaraVivo struct {
+	ID      string `json:"id"`
+	Ocupada bool   `json:"ocupada"`
+}
+
+// EstadoVivo es lo que ve la página antes de unirse: si la web prendió el en vivo, en qué zona y qué cámaras quedan.
+type EstadoVivo struct {
+	Activo  bool         `json:"activo"`
+	Zona    string       `json:"zona,omitempty"`
+	Camaras []CamaraVivo `json:"camaras"`
+}
+
+// EnVivo junta el en vivo de la web con los teléfonos unidos: una cámara está ocupada si un teléfono tiene su número.
+func (cs *Camaras) EnVivo(ctx context.Context) (EstadoVivo, error) {
+	apagado := EstadoVivo{Camaras: []CamaraVivo{}}
+	e, err := cs.aeropuerto.EnVivo(ctx)
+	if err != nil || !e.Activo {
+		return apagado, err
+	}
+	lista, err := cs.aeropuerto.Telefonos(ctx)
+	if err != nil {
+		return apagado, err
+	}
+	usadas := map[int]bool{}
+	for _, t := range lista {
+		usadas[t.Camara] = true
+	}
+	estado := EstadoVivo{Activo: true, Zona: e.Zona, Camaras: []CamaraVivo{}}
+	for _, c := range e.Camaras {
+		if n, ok := numeroCamara(c); ok {
+			estado.Camaras = append(estado.Camaras, CamaraVivo{ID: c, Ocupada: usadas[n]})
+		}
+	}
+	return estado, nil
+}
+
+var patronCamara = regexp.MustCompile(`^cam([0-9]{2})$`)
+
+// numeroCamara: «cam06» → 6.
+func numeroCamara(c string) (int, bool) {
+	m := patronCamara.FindStringSubmatch(c)
+	if m == nil {
+		return 0, false
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n, n > 0
 }
 
 // limpiarNombre recorta el nombre al máximo que acepta Teléfonos (40).

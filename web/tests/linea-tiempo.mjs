@@ -2,7 +2,7 @@
 // es la misma que antes y cada zona grabada cuenta solo sus zonas.
 // Uso: node web/tests/linea-tiempo.mjs  (Node 22.18 o más nuevo: lee TypeScript directamente; sale con error si algo falla)
 import assert from "node:assert/strict";
-import { desdeReplay, horaReloj, juzgarSalto, partirEnSaltos, resumir, zonasDelLugar, zonasDelPunto } from "../src/features/sitios/analisisVivo.ts";
+import { asignarCamaras, desdeReplay, filtrarUbicacion, horaReloj, juzgarSalto, partirEnSaltos, resumir, zonasDelLugar, zonasDelPunto } from "../src/features/sitios/analisisVivo.ts";
 import { deHora, hora, indicadores, nombreRango, recortar } from "../src/features/sitios/lineaTiempo.ts";
 
 // Un local (10 × 10 m) con su frente (3 × 10 m) adentro y un pasillo al lado.
@@ -130,4 +130,55 @@ assert.deepEqual(seMuda.estado.p, [30, 5]);
 assert.deepEqual(camina([[0, 10, 5], [10_000, 25, 5]]).veredictos, ["sigue", "salta"]);
 assert.deepEqual(partirEnSaltos([[0, 0], [1, 0], [2, 0], [20, 0], [21, 0], [21, 1]]), [[[0, 0], [1, 0], [2, 0]], [[20, 0], [21, 0], [21, 1]]]);
 assert.deepEqual(partirEnSaltos([]), []);
+
+// Filtro de la ubicación: alguien cruza a 20 m de la cámara (en (0, 0), mirando hacia +y) a 1,2 m/s, medido 14 veces por
+// segundo con el temblor que tiene la ubicación en la línea de vista (±0,5 m) y poco de costado (±0,1 m). Sin filtrar, la
+// mitad de los pasos vuelve atrás; filtrado, casi ninguno, más cerca del recorrido real y sin quedarse atrás.
+let semilla = 7;
+const azar = () => ((semilla = (semilla * 16807) % 2147483647) / 2147483647) * 2 - 1;
+const ruido = (s) => s * (azar() + azar() + azar()) / 1.5;
+const filtrar = (medidas, camara) => {
+  let f;
+  return medidas.map(([t, x, y]) => ((f = filtrarUbicacion(f, { p: [x, y], t, camara })), [f.x, f.y]));
+};
+const vueltas = (puntos) => {
+  let n = 0;
+  let atras = 0;
+  for (let i = 2; i < puntos.length; i++) {
+    const [a, b, c] = [puntos[i - 2], puntos[i - 1], puntos[i]];
+    const [v1, v2] = [[b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]];
+    const [l1, l2] = [Math.hypot(...v1), Math.hypot(...v2)];
+    if (l1 < 0.03 || l2 < 0.03) continue;
+    n++;
+    if ((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2) < -0.5) atras++;
+  }
+  return atras / Math.max(1, n);
+};
+const cruce = Array.from({ length: 140 }, (_, i) => [i * 71, -6 + 1.2 * i * 0.071, 20]);
+const medidas = cruce.map(([t, x, y]) => [t, x + ruido(0.1), y + ruido(0.5)]);
+const filtrados = filtrar(medidas, [0, 0]);
+const error = (puntos) => puntos.reduce((s, p, i) => s + Math.hypot(p[0] - cruce[i][1], p[1] - cruce[i][2]), 0) / puntos.length;
+assert.ok(vueltas(medidas.map(([, x, y]) => [x, y])) > 0.3, "las medidas zigzaguean");
+assert.ok(vueltas(filtrados) < 0.12, `filtrado casi sin vueltas atrás: ${vueltas(filtrados)}`);
+assert.ok(error(filtrados) < 0.6 * error(medidas.map(([, x, y]) => [x, y])), "más cerca del recorrido real");
+const [ultimo, real] = [filtrados[filtrados.length - 1], cruce[cruce.length - 1]];
+assert.ok(Math.abs(ultimo[0] - real[1]) < 0.4, `no se queda atrás: ${ultimo[0]} y ${real[1]}`);
+// Dobla en ángulo recto: en 1,5 s ya va por el camino nuevo. Sin saber dónde está la cámara, o tras un hueco, también filtra.
+const dobla = [...Array.from({ length: 40 }, (_, i) => [i * 71, 1.3 * i * 0.071, 10]), ...Array.from({ length: 30 }, (_, i) => [(40 + i) * 71, 1.3 * 39 * 0.071, 10 + 1.3 * (i + 1) * 0.071])];
+const doblado = filtrar(dobla, [0, 0]);
+const k = 40 + 21;
+assert.ok(Math.hypot(doblado[k][0] - dobla[k][1], doblado[k][1] - dobla[k][2]) < 0.5, "sigue la vuelta");
+assert.ok(filtrar(dobla, null).every(([x, y]) => Number.isFinite(x) && Number.isFinite(y)));
+const tras = filtrarUbicacion(filtrarUbicacion(undefined, { p: [0, 0], t: 0 }), { p: [9, 9], t: 5000 });
+assert.deepEqual([tras.x, tras.y, tras.vx, tras.vy], [9, 9, 0, 0]);
+
+// Cámara de cada teléfono: el que eligió cam07 la toma aunque haya entrado primero otro (que va a cam06 por su número 1); si
+// eligió cam06, el otro toma la primera libre; una cámara de otra zona no toma ninguna.
+const pasillo = ["cam06", "cam07"];
+const camaraDe = (lista, previa = new Map()) => Object.fromEntries([...asignarCamaras(lista, pasillo, previa)].map(([id, i]) => [id, pasillo[i]]));
+assert.deepEqual(camaraDe([{ id: "a", camara: 1 }, { id: "b", camara: 7, elegida: true }]), { a: "cam06", b: "cam07" });
+assert.deepEqual(camaraDe([{ id: "a", camara: 1 }, { id: "b", camara: 6, elegida: true }]), { b: "cam06", a: "cam07" });
+assert.deepEqual(camaraDe([{ id: "a", camara: 1, elegida: true }, { id: "b", camara: 2 }]), { b: "cam07" });
+assert.deepEqual(camaraDe([{ id: "a", camara: 1 }, { id: "b", camara: 2 }, { id: "c", camara: 3 }]), { a: "cam06", b: "cam07" });
+assert.deepEqual(camaraDe([{ id: "c", camara: 3 }, { id: "b", camara: 2 }], new Map([["c", 0]])), { b: "cam07", c: "cam06" });
 console.log("linea-tiempo: todo bien");

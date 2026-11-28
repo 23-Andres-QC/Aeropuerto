@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -83,6 +84,19 @@ func (s *Servidor) Interno() http.Handler {
 func (s *Servidor) rutasDispositivo(m *http.ServeMux) {
 	m.Handle("GET /", s.pagina)
 	m.HandleFunc("GET /ws", s.unirse)
+	m.HandleFunc("GET /envivo", s.verEnVivo)
+}
+
+// verEnVivo le dice a la página si la web prendió el en vivo y qué cámaras puede elegir (sin nombres de teléfonos).
+func (s *Servidor) verEnVivo(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	e, err := s.camaras.EnVivo(ctx)
+	if err != nil {
+		responderJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "No se pudo saber si hay un en vivo."})
+		return
+	}
+	responderJSON(w, http.StatusOK, e)
 }
 
 // verPersonas devuelve la memoria de identidades (sin vectores) para el panel de la página.
@@ -134,15 +148,28 @@ func (s *Servidor) unirse(w http.ResponseWriter, r *http.Request) {
 		Tipo   string `json:"tipo"`
 		Codigo string `json:"codigo"`
 		Clave  string `json:"clave"`
+		Camara string `json:"camara"` // la que eligió con el en vivo prendido («cam06»), o vacía
 	}
 	if err != nil || tipo != websocket.TextMessage || json.Unmarshal(datos, &pedido) != nil || pedido.Tipo != "unirse" {
 		c.Terminar("Falta el código de unión.", false)
 		return
 	}
-	d, err := s.camaras.Conectar(r.Context(), id, r.URL.Query().Get("nombre"), pedido.Codigo, pedido.Clave, c)
+	camara := 0
+	if pedido.Camara != "" {
+		n, ok := numeroCamara(pedido.Camara)
+		if !ok {
+			c.Terminar("Esa cámara no existe.", false)
+			return
+		}
+		camara = n
+	}
+	d, err := s.camaras.Conectar(r.Context(), id, r.URL.Query().Get("nombre"), pedido.Codigo, pedido.Clave, camara, c)
 	if err != nil {
-		switch err {
-		case errCodigo, errClave, errRevocada:
+		var ocupada errOcupada
+		switch {
+		case errors.As(err, &ocupada):
+			c.Terminar(err.Error(), false)
+		case err == errCodigo, err == errClave, err == errRevocada:
 			s.fallos.fallo(ip)
 			c.Terminar(err.Error(), false)
 		default:
