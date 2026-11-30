@@ -80,7 +80,6 @@ const comandos = computed<Comando[]>(() => {
   const ir = (path: string, query?: Record<string, string>) => () => void router.push(query ? { path, query } : path);
   for (const s of SECCIONES) l.push({ id: `ir-${s.id}`, titulo: `Ir a ${s.nombre}`, grupo: "Ir a", icono: s.icono, palabras: s.palabras, ir: ir(`${base.value}/${s.id}`) });
   l.push({ id: "ir-telefonos", titulo: "Ir a Teléfonos", grupo: "Ir a", icono: "📱", palabras: "camaras celular conectar modelo", ir: ir("/telefonos") });
-  l.push({ id: "ir-videos", titulo: "Ir a Videos", grupo: "Ir a", icono: "🎞", palabras: "probar el modelo subir video archivo", ir: ir("/videos") });
   for (const p of PESTANAS) l.push({ id: `v-${p.id}`, titulo: `Ventas · ${p.nombre}`, grupo: "Ventas", icono: "S/", palabras: p.palabras, ir: ir(`${base.value}/ventas`, { vista: p.id }) });
   for (const p of PERIODOS) l.push({ id: `p-${p.dias}`, titulo: `Ventas · ${p.nombre}`, grupo: "Ventas", icono: "◷", palabras: "periodo rango fechas", ir: ir(`${base.value}/ventas`, { vista: vistaVentas(), dias: String(p.dias) }) });
   l.push({ id: "l-todos", titulo: "Ventas de todos los locales", grupo: "Ventas por local", icono: "▣", palabras: "todo el sitio quitar seleccion limpiar", ir: ir(`${base.value}/ventas`, { vista: vistaVentas(), locales: "0" }) });
